@@ -1,21 +1,27 @@
 package main
 
 import (
+	"context"
 	"log"
 	"os"
+	"os/signal"
+	"syscall"
+
+	"github.com/agentkeeper/daemon/internal/server"
+	"github.com/agentkeeper/daemon/internal/store"
 )
 
 func main() {
 	log.SetOutput(os.Stderr)
 	log.SetFlags(log.Ltime | log.Lshortfile)
 
-	// Phase 2: storage interface + gRPC server scaffold
-	// Phase 3: Event Bus
-	// Phase 4: Agent Registry
-	// Phase 5: Lease Manager
-	// Phase 6: Leader Election
-	// Phase 7: Capability Index
-	// Phase 8: Entitlements
+	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer cancel()
 
-	log.Fatal("daemon not yet implemented — complete Phase 2 first")
+	st := store.NewMemStore(ctx)
+	srv := server.New(st)
+
+	if err := srv.Serve(ctx, "0.0.0.0:7070"); err != nil {
+		log.Fatal(err)
+	}
 }

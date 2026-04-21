@@ -153,6 +153,59 @@ assert_not_contains "Find: dead agent not returned" "smoke-agent-1" "$out"
 
 echo ""
 
+# ── Phase 5: lease manager ────────────────────────────────────────────────────
+
+echo "Phase 5 — Lease Manager"
+
+# Register a fresh agent to use as lease holder
+out=$(grpc -d '{
+  "card": {"name": "lease-agent-1", "description": "Lease test agent", "version": "1.0.0", "tools": []},
+  "ttl_seconds": 30
+}' agentkeeper.v1.RegistryService/Register)
+LEASE_AGENT=$(echo "$out" | grep -o '"agentId": *"[^"]*"' | grep -o '"[^"]*"$' | tr -d '"')
+
+# Acquire a lease
+out=$(grpc -d "{\"task_id\": \"task:smoke-1\", \"agent_id\": \"$LEASE_AGENT\", \"ttl_seconds\": 30}" \
+  agentkeeper.v1.LeaseService/AcquireLease)
+print_response "AcquireLease" "$out"
+assert_contains "AcquireLease: acquired=true"     '"acquired": true' "$out"
+assert_contains "AcquireLease: has fencing token" "token"            "$out"
+FENCING_TOKEN=$(echo "$out" | grep -o '"value": *"[^"]*"' | grep -o '"[^"]*"$' | tr -d '"')
+
+# Second agent tries to acquire the same task — should fail
+out=$(grpc -d '{"task_id": "task:smoke-1", "agent_id": "other-agent", "ttl_seconds": 30}' \
+  agentkeeper.v1.LeaseService/AcquireLease)
+print_response "AcquireLease (already held)" "$out"
+assert_not_contains "AcquireLease: acquired=false when held" '"acquired": true' "$out"
+assert_contains     "AcquireLease: returns current holder"   "$LEASE_AGENT"     "$out"
+
+# Renew with correct token
+out=$(grpc -d "{\"task_id\": \"task:smoke-1\", \"agent_id\": \"$LEASE_AGENT\", \"token\": {\"value\": \"$FENCING_TOKEN\"}, \"ttl_seconds\": 30}" \
+  agentkeeper.v1.LeaseService/RenewLease)
+print_response "RenewLease" "$out"
+assert_contains     "RenewLease: success"      "expiresAt"  "$out"
+assert_not_contains "RenewLease: no error"     "Code:"      "$out"
+
+# Renew with wrong token — should be rejected
+out=$(grpc -d "{\"task_id\": \"task:smoke-1\", \"agent_id\": \"$LEASE_AGENT\", \"token\": {\"value\": \"9999\"}, \"ttl_seconds\": 30}" \
+  agentkeeper.v1.LeaseService/RenewLease)
+print_response "RenewLease (wrong token)" "$out"
+assert_contains "RenewLease: rejected on token mismatch" "PermissionDenied" "$out"
+
+# Release with correct token
+out=$(grpc -d "{\"task_id\": \"task:smoke-1\", \"agent_id\": \"$LEASE_AGENT\", \"token\": {\"value\": \"$FENCING_TOKEN\"}}" \
+  agentkeeper.v1.LeaseService/ReleaseLease)
+print_response "ReleaseLease" "$out"
+assert_not_contains "ReleaseLease: no error" "Code:" "$out"
+
+# After release the task is free — a new agent can acquire it
+out=$(grpc -d '{"task_id": "task:smoke-1", "agent_id": "new-agent", "ttl_seconds": 30}' \
+  agentkeeper.v1.LeaseService/AcquireLease)
+print_response "AcquireLease (after Release)" "$out"
+assert_contains "AcquireLease: acquired after release" '"acquired": true' "$out"
+
+echo ""
+
 # ── Summary ───────────────────────────────────────────────────────────────────
 
 echo "Results: $PASS passed, $FAIL failed"

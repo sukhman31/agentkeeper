@@ -78,6 +78,8 @@ Solves the double-execution problem in distributed task assignment.
 
 **Fencing token mechanism:** A globally monotonic `uint64` stored via Compare-And-Swap. Every `AcquireLease` call increments the counter atomically. When two agents race for `task_id`, only one wins the CAS — the other gets `acquired=false`. The winner's token must accompany every subsequent write to the storage layer; stale writers with lower tokens are rejected even if they come back after a crash.
 
+**Task ownership:** The Lease Manager is a mutex-by-string-key primitive. It has no knowledge of whether a `task_id` refers to a real task — that is intentional. The orchestrator is responsible for creating tasks (writing them to its own storage or to AgentKeeper's store) and obtaining a `task_id`. It then calls `AcquireLease(task_id)` to claim that task for a specific agent. Other agents that want the same task race via `AcquireLease`; only the one that wins `acquired=true` proceeds. The semantic meaning of `task_id` is entirely up to the caller.
+
 **Crash recovery:** If an agent crashes mid-task, its lease TTL expires, `lease.expired` is fired, and another agent can acquire it. The daemon also releases all leases belonging to a `DEAD` agent immediately via its internal subscription to `agent.died`.
 
 **RPCs:**
@@ -204,10 +206,10 @@ Cluster mode is Phase 11. Embedded and sidecar are Phase 11 as well. Phases 2–
 |---|---|---|
 | 0 | MVP decisions | Complete |
 | 1 | Proto definitions + repo skeleton | Complete |
-| 2 | Daemon scaffold + storage interface | Pending |
-| 3 | Event Bus | Pending |
-| 4 | Agent Registry | Pending |
-| 5 | Lease Manager | Pending |
+| 2 | Daemon scaffold + storage interface | Complete |
+| 3 | Event Bus | Complete |
+| 4 | Agent Registry | Complete |
+| 5 | Lease Manager | Complete |
 | 6 | Leader Election | Pending |
 | 7 | Capability Index | Pending |
 | 8 | Entitlements | Pending |

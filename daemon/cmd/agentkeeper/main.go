@@ -8,6 +8,7 @@ import (
 	"syscall"
 
 	"github.com/agentkeeper/daemon/internal/eventbus"
+	"github.com/agentkeeper/daemon/internal/lease"
 	"github.com/agentkeeper/daemon/internal/registry"
 	"github.com/agentkeeper/daemon/internal/server"
 	"github.com/agentkeeper/daemon/internal/store"
@@ -23,9 +24,11 @@ func main() {
 	st := store.NewMemStore(ctx)
 	bus := eventbus.New()
 	reg := registry.New(ctx, st, bus)
+	lm := lease.New(ctx, st, bus)
 
 	srv := server.New(st, bus, server.Handlers{
 		Registry: registry.NewHandler(reg, bus),
+		Lease:    lease.NewHandler(lm),
 	})
 
 	if err := srv.Serve(ctx, "0.0.0.0:7070"); err != nil {

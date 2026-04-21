@@ -1,0 +1,14 @@
+version: v2
+# Generates Go gRPC stubs only. Python generation is handled separately
+# by grpc_tools.protoc (see Makefile proto-python target) because the
+# grpcio-tools Python package bundles its own protoc and plugins, making
+# it self-contained without additional local plugin installs.
+plugins:
+  - local: protoc-gen-go
+    out: daemon/gen
+    opt:
+      - paths=source_relative
+  - local: protoc-gen-go-grpc
+    out: daemon/gen
+    opt:
+      - paths=source_relative

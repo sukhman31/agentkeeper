@@ -1,0 +1,404 @@
+syntax = "proto3";
+
+package agentkeeper.v1;
+
+option go_package = "github.com/agentkeeper/daemon/gen/agentkeeper/v1;agentkeeperpb";
+
+import "google/protobuf/timestamp.proto";
+import "google/protobuf/any.proto";
+
+// =============================================================================
+// Enumerations
+// =============================================================================
+
+// AgentStatus is the lifecycle state of a registered agent.
+// Transitions are strictly one-way: ALIVE → UNREACHABLE → DEAD.
+// An agent that calls Deregister explicitly transitions directly to DEAD.
+enum AgentStatus {
+  AGENT_STATUS_UNSPECIFIED = 0;
+  AGENT_STATUS_ALIVE = 1;
+  // Heartbeat TTL has elapsed at least once. The grace period is still running.
+  AGENT_STATUS_UNREACHABLE = 2;
+  // Grace period has expired or the agent explicitly deregistered.
+  // All leases held by this agent have been released. All elections it
+  // participated in have been re-triggered.
+  AGENT_STATUS_DEAD = 3;
+}
+
+// PolicyEffect controls whether a matching policy grants or denies the action.
+enum PolicyEffect {
+  POLICY_EFFECT_UNSPECIFIED = 0;
+  POLICY_EFFECT_ALLOW = 1;
+  // Deny takes precedence over any matching allow rule for the same subject.
+  POLICY_EFFECT_DENY = 2;
+}
+
+// =============================================================================
+// Shared message types
+// =============================================================================
+
+// Capability describes one semantic ability an agent has.
+// The description field is what gets embedded for vector search in the
+// Capability Index — be descriptive, not just a label.
+message Capability {
+  string name = 1;         // short identifier, e.g. "summarization", "web_search"
+  string description = 2;  // full sentence, e.g. "Summarizes long documents into bullet points"
+}
+
+// AgentCard is the self-description an agent submits at registration.
+// It is modelled to be compatible with the A2A (Agent-to-Agent) protocol:
+// name, description, version, capabilities, and tools map directly to A2A fields.
+// metadata is a free-form escape hatch for framework-specific data.
+message AgentCard {
+  string name = 1;                       // human-readable, unique within a deployment
+  string description = 2;               // used as the primary text for semantic search
+  string version = 3;                   // semver string, e.g. "1.2.0"
+  repeated Capability capabilities = 4; // semantic capability list; drives Capability Index
+  repeated string tools = 5;            // tool identifiers, e.g. "browser", "pdf_reader"
+  map<string, string> metadata = 6;     // arbitrary key-value pairs, framework-specific
+}
+
+// AgentInfo is the full runtime record for a registered agent.
+// It combines the static AgentCard with ephemeral runtime state.
+message AgentInfo {
+  string agent_id = 1;                              // ephemeral UUID assigned by daemon on Register
+  AgentCard card = 2;
+  AgentStatus status = 3;
+  google.protobuf.Timestamp registered_at = 4;
+  google.protobuf.Timestamp last_heartbeat_at = 5;
+}
+
+// FencingToken is a monotonically increasing integer used to order writes
+// across concurrent agents. The storage layer rejects writes whose token
+// is lower than the current value for a given key. This is the same
+// pattern used by etcd and Postgres advisory locks.
+message FencingToken {
+  uint64 value = 1;
+}
+
+// Lease is the record that the Lease Manager holds for a claimed task.
+// It is returned to the acquiring agent and used as the credential for
+// Renew and Release calls.
+message Lease {
+  string task_id = 1;
+  string holder_agent_id = 2;
+  FencingToken token = 3;
+  google.protobuf.Timestamp acquired_at = 4;
+  google.protobuf.Timestamp expires_at = 5;
+}
+
+// ElectionState is the current result of a named election group.
+// term increments on every re-election, providing a logical clock
+// for consumers that need to detect leadership changes.
+message ElectionState {
+  string group = 1;
+  string leader_agent_id = 2;           // empty string means no leader yet elected
+  uint64 term = 3;                      // increments on every election event
+  google.protobuf.Timestamp elected_at = 4;
+}
+
+// Event is the envelope type published to all Event Bus topics.
+// Consumers use topic to decide whether to process; payload is a typed
+// protobuf Any so each topic can carry its own structured message.
+// sequence_number is globally monotonic across all topics in one daemon node.
+message Event {
+  string topic = 1;                           // e.g. "agent.registered", "lease.expired"
+  google.protobuf.Any payload = 2;            // cast to the concrete message for this topic
+  uint64 sequence_number = 3;               // global monotonic counter; useful for replay
+  google.protobuf.Timestamp occurred_at = 4;
+}
+
+// Policy is one ABAC rule. subject, action, and resource all support
+// glob-style wildcards (e.g. "agent:scraper-*", "tool:*").
+// Evaluation: collect all policies that match the (subject, action, resource)
+// triple. If any DENY matches, the request is rejected. If at least one
+// ALLOW matches and no DENY matches, the request is permitted. Otherwise denied.
+message Policy {
+  string id = 1;                // stable identifier; used for updates and deletes
+  string subject = 2;           // e.g. "agent:scraper-7", "agent:orchestrator-*"
+  string action = 3;            // e.g. "call", "acquire_lease", "campaign", "find"
+  string resource = 4;          // e.g. "tool:web_search", "agent:code-executor"
+  PolicyEffect effect = 5;
+}
+
+// =============================================================================
+// RegistryService
+//
+// The foundation subsystem. Manages the lifecycle of every agent in the system.
+// This is the ZooKeeper ephemeral node pattern with a richer data model.
+//
+// Flow:
+//   1. Agent calls Register → receives agent_id, daemon starts TTL timer.
+//   2. Agent calls Heartbeat periodically (recommended: every TTL/2 seconds).
+//   3. If heartbeats stop: daemon transitions agent ALIVE→UNREACHABLE→DEAD.
+//   4. On DEAD: daemon fires agent.died event; Lease Manager and Election subsystems
+//      react automatically via internal subscriptions.
+//   5. Agent calls Deregister for a clean shutdown (skips the grace period).
+//
+// Find performs semantic search over ALIVE agents using the Capability Index.
+// Watch opens a server-streaming subscription to Event Bus topics so callers
+// can react to registry changes without polling.
+// =============================================================================
+
+service RegistryService {
+  // Register an agent. The caller receives an ephemeral agent_id valid for
+  // the lifetime of the process. The daemon begins expecting Heartbeat calls
+  // within ttl_seconds from this point.
+  rpc Register(RegisterRequest) returns (RegisterResponse);
+
+  // Heartbeat resets the TTL timer for this agent. Must be called at least
+  // once per ttl_seconds interval. The SDK background task handles this.
+  rpc Heartbeat(HeartbeatRequest) returns (HeartbeatResponse);
+
+  // Deregister performs a clean shutdown. Immediately transitions the agent
+  // to DEAD and fires agent.died without waiting for the grace period.
+  rpc Deregister(DeregisterRequest) returns (DeregisterResponse);
+
+  // GetAgent returns the full AgentInfo for a single agent_id.
+  // Used for audit queries — works for any status, not just ALIVE.
+  rpc GetAgent(GetAgentRequest) returns (GetAgentResponse);
+
+  // Find returns live agents (status=ALIVE) ranked by semantic similarity
+  // to the query string, filtered by the tools list if provided.
+  rpc Find(FindRequest) returns (FindResponse);
+
+  // Watch opens a server-streaming subscription to Event Bus topics.
+  // topics is a list of topic prefixes; an empty list subscribes to all.
+  // The stream stays open until the client cancels the context.
+  rpc Watch(WatchRequest) returns (stream Event);
+}
+
+message RegisterRequest {
+  AgentCard card = 1;
+  uint32 ttl_seconds = 2; // heartbeat interval expectation; default 30 if 0
+}
+
+message RegisterResponse {
+  string agent_id = 1;
+}
+
+message HeartbeatRequest {
+  string agent_id = 1;
+}
+
+message HeartbeatResponse {
+  // Empty. A successful response is the ack. gRPC status codes carry errors.
+}
+
+message DeregisterRequest {
+  string agent_id = 1;
+}
+
+message DeregisterResponse {}
+
+message GetAgentRequest {
+  string agent_id = 1;
+}
+
+message GetAgentResponse {
+  AgentInfo agent = 1;
+}
+
+message FindRequest {
+  string query = 1;            // natural language query for semantic search
+  repeated string tools = 2;  // hard filter: returned agents must have ALL of these
+  uint32 limit = 3;           // max results; default 10 if 0
+}
+
+message FindResponse {
+  repeated AgentInfo agents = 1; // ordered by descending similarity score
+}
+
+message WatchRequest {
+  // Topic prefixes to subscribe to. "agent." matches agent.registered,
+  // agent.died, etc. Empty slice subscribes to every topic.
+  repeated string topics = 1;
+}
+
+// =============================================================================
+// LeaseService
+//
+// Solves the double-execution problem in distributed task assignment.
+//
+// The fencing token is the critical primitive: it is a globally monotonic
+// integer stored via Compare-And-Swap. Every Acquire increments it. When
+// two agents race to claim the same task_id, only one wins the CAS — the
+// other gets acquired=false with the current holder's info. The winning
+// token must be passed on all subsequent writes to the storage layer so
+// that a crashed-and-restarted agent with a stale token is rejected even
+// if it comes back before the TTL expires.
+//
+// The SDK wraps Lease in a context manager that calls Release on exit and
+// runs Renew in a background task so the agent doesn't manage timing.
+// =============================================================================
+
+service LeaseService {
+  // AcquireLease attempts to claim task_id for the calling agent.
+  // If the task is already leased, acquired=false is returned with the
+  // existing Lease — no error. The caller decides whether to wait or give up.
+  rpc AcquireLease(AcquireLeaseRequest) returns (AcquireLeaseResponse);
+
+  // RenewLease extends the TTL of an existing lease. The caller must present
+  // the FencingToken from the original AcquireLeaseResponse. A token mismatch
+  // means another agent has since acquired the lease — PERMISSION_DENIED.
+  rpc RenewLease(RenewLeaseRequest) returns (RenewLeaseResponse);
+
+  // ReleaseLease relinquishes the lease. Token must match. Fires lease.released.
+  // The daemon also releases all leases automatically when an agent transitions
+  // to DEAD (via internal subscription to agent.died).
+  rpc ReleaseLease(ReleaseLeaseRequest) returns (ReleaseLeaseResponse);
+}
+
+message AcquireLeaseRequest {
+  string task_id = 1;
+  string agent_id = 2;
+  uint32 ttl_seconds = 3; // how long before auto-expiry; default 60 if 0
+}
+
+message AcquireLeaseResponse {
+  Lease lease = 1;
+  bool acquired = 2; // true if this call won the lease; false if already held
+}
+
+message RenewLeaseRequest {
+  string task_id = 1;
+  string agent_id = 2;
+  FencingToken token = 3;
+  uint32 ttl_seconds = 4; // new TTL from now; 0 means keep the original TTL
+}
+
+message RenewLeaseResponse {
+  Lease lease = 1; // updated lease with new expires_at
+}
+
+message ReleaseLeaseRequest {
+  string task_id = 1;
+  string agent_id = 2;
+  FencingToken token = 3;
+}
+
+message ReleaseLeaseResponse {}
+
+// =============================================================================
+// ElectionService
+//
+// Provides named leader election for groups of agents that must coordinate
+// to ensure only one is driving a workflow at a time (e.g. an orchestrator).
+//
+// A "group" is any string key, typically scoped to a workflow or role
+// (e.g. "orchestrator:pipeline-A", "workflow-scheduler").
+//
+// Internals: candidates are stored as a sorted set; the daemon uses its own
+// Raft consensus to elect deterministically among them. When the current
+// leader's heartbeat stops and it transitions to DEAD, a re-election fires
+// immediately among remaining candidates. The term counter increments on
+// every election event so watchers can detect a change even if the same
+// agent wins twice in a row (e.g. after a brief network partition).
+//
+// WatchElection streams ElectionState events scoped to one group.
+// Campaign is idempotent — calling it again while already a candidate is a no-op.
+// =============================================================================
+
+service ElectionService {
+  // Campaign registers the calling agent as a candidate in the named group.
+  // Returns the current ElectionState immediately. If this agent is already
+  // the leader, it will be reflected in the response. The caller should then
+  // call WatchElection to react to future leadership changes.
+  rpc Campaign(CampaignRequest) returns (CampaignResponse);
+
+  // Resign removes the agent from the candidate set and triggers re-election
+  // among the remaining candidates. Used for graceful leader handoff.
+  rpc Resign(ResignRequest) returns (ResignResponse);
+
+  // WatchElection streams ElectionState events for the named group.
+  // A new event is sent on every leadership change (leader.changed topic).
+  // The stream stays open until the client cancels the context.
+  rpc WatchElection(WatchElectionRequest) returns (stream Event);
+}
+
+message CampaignRequest {
+  string group = 1;
+  string agent_id = 2;
+}
+
+message CampaignResponse {
+  ElectionState state = 1;
+}
+
+message ResignRequest {
+  string group = 1;
+  string agent_id = 2;
+}
+
+message ResignResponse {}
+
+message WatchElectionRequest {
+  string group = 1;
+}
+
+// =============================================================================
+// EntitlementsService
+//
+// ABAC policy engine. Each agent identity (derived from its AgentCard.name)
+// is the subject. Policies control which agents can call which tools or
+// interact with which other agents.
+//
+// Enforcement happens at the gRPC interceptor layer in the daemon — every
+// incoming RPC that involves one agent acting on another is checked here
+// before the handler runs.
+//
+// The policy engine is in-process (microsecond latency). Policies are loaded
+// into memory on startup and hot-reloaded on writes via a Store.Watch listener.
+//
+// MVP: declarative JSON-style rules with glob wildcard matching.
+// Future: OPA (Open Policy Agent) backend behind the same PolicyEngine interface.
+// =============================================================================
+
+service EntitlementsService {
+  // SetPolicy creates or replaces a policy by id.
+  rpc SetPolicy(SetPolicyRequest) returns (SetPolicyResponse);
+
+  // DeletePolicy removes a policy by id.
+  rpc DeletePolicy(DeletePolicyRequest) returns (DeletePolicyResponse);
+
+  // ListPolicies returns all policies, optionally filtered by subject prefix.
+  rpc ListPolicies(ListPoliciesRequest) returns (ListPoliciesResponse);
+
+  // CheckPolicy evaluates whether a given (subject, action, resource) triple
+  // is permitted under the current policy set. Used for explicit authorization
+  // checks from orchestrator code; enforcement at the daemon level is automatic.
+  rpc CheckPolicy(CheckPolicyRequest) returns (CheckPolicyResponse);
+}
+
+message SetPolicyRequest {
+  Policy policy = 1;
+}
+
+message SetPolicyResponse {
+  Policy policy = 1; // echoed back with any server-assigned fields populated
+}
+
+message DeletePolicyRequest {
+  string id = 1;
+}
+
+message DeletePolicyResponse {}
+
+message ListPoliciesRequest {
+  string subject_prefix = 1; // optional filter, e.g. "agent:scraper" matches "agent:scraper-*"
+}
+
+message ListPoliciesResponse {
+  repeated Policy policies = 1;
+}
+
+message CheckPolicyRequest {
+  string subject = 1;  // the agent identity making the request
+  string action = 2;
+  string resource = 3;
+}
+
+message CheckPolicyResponse {
+  bool allowed = 1;
+  string reason = 2; // human-readable explanation of which rule matched (for debugging)
+}

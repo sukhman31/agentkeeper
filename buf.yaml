@@ -1,0 +1,13 @@
+version: v2
+modules:
+  - path: proto
+lint:
+  use:
+    - DEFAULT
+  except:
+    # Allow empty response messages (e.g. HeartbeatResponse, DeregisterResponse).
+    # These are intentional — a successful gRPC status code is the ack.
+    - RPC_RESPONSE_STANDARD_NAME
+breaking:
+  use:
+    - FILE

@@ -7,39 +7,36 @@ import (
 	"net"
 
 	pb "github.com/agentkeeper/daemon/gen/agentkeeper/v1"
+	"github.com/agentkeeper/daemon/internal/eventbus"
 	"github.com/agentkeeper/daemon/internal/store"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/reflection"
 )
 
-// Server wraps the gRPC server and holds the shared store.
-// Each subsystem implementation (phases 4-8) receives the store via its
-// own constructor and registers itself by calling the appropriate Register*
-// method before Serve is called.
+// Server wraps the gRPC server and holds shared infrastructure.
 type Server struct {
 	grpc  *grpc.Server
 	store store.Store
+	bus   *eventbus.Bus
 }
 
-// New creates a gRPC server with all four service stubs registered.
-// Until phases 4-8 replace these stubs, every RPC returns UNIMPLEMENTED —
-// which is the correct signal that the server is reachable but not yet built.
-// Server reflection is enabled so grpcurl works without the proto file.
-func New(st store.Store) *Server {
+// New creates a gRPC server with all four services registered.
+// Watch is the only RPC with a real implementation at this phase —
+// the rest still return UNIMPLEMENTED until phases 4-8.
+func New(st store.Store, bus *eventbus.Bus) *Server {
 	g := grpc.NewServer()
 
-	pb.RegisterRegistryServiceServer(g, &registryStub{})
+	pb.RegisterRegistryServiceServer(g, &registryStub{bus: bus})
 	pb.RegisterLeaseServiceServer(g, &leaseStub{})
 	pb.RegisterElectionServiceServer(g, &electionStub{})
 	pb.RegisterEntitlementsServiceServer(g, &entitlementsStub{})
 
 	reflection.Register(g)
 
-	return &Server{grpc: g, store: st}
+	return &Server{grpc: g, store: st, bus: bus}
 }
 
-// Serve starts listening on addr and blocks until ctx is cancelled, at which
-// point it drains in-flight RPCs and shuts down cleanly.
+// Serve starts listening on addr and blocks until ctx is cancelled.
 func (s *Server) Serve(ctx context.Context, addr string) error {
 	lis, err := net.Listen("tcp", addr)
 	if err != nil {
@@ -55,13 +52,28 @@ func (s *Server) Serve(ctx context.Context, addr string) error {
 	return s.grpc.Serve(lis)
 }
 
-// ── Service stubs ─────────────────────────────────────────────────────────────
-// These embed the generated Unimplemented* types so every RPC returns
-// UNIMPLEMENTED by default. Phases 4-8 replace these with real handlers.
+// ── Registry stub ─────────────────────────────────────────────────────────────
 
 type registryStub struct {
 	pb.UnimplementedRegistryServiceServer
+	bus *eventbus.Bus
 }
+
+// Watch is the first live RPC. It subscribes to the Event Bus for the
+// requested topic prefixes and streams events to the client until they
+// disconnect. The subscription is cleaned up automatically when the
+// stream context is cancelled.
+func (h *registryStub) Watch(req *pb.WatchRequest, stream pb.RegistryService_WatchServer) error {
+	sub := h.bus.Subscribe(stream.Context(), req.Topics)
+	for event := range sub.Ch() {
+		if err := stream.Send(event); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// ── Remaining stubs (replaced in phases 4-8) ─────────────────────────────────
 
 type leaseStub struct {
 	pb.UnimplementedLeaseServiceServer

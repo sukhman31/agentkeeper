@@ -7,6 +7,7 @@ import (
 	"os/signal"
 	"syscall"
 
+	"github.com/agentkeeper/daemon/internal/eventbus"
 	"github.com/agentkeeper/daemon/internal/server"
 	"github.com/agentkeeper/daemon/internal/store"
 )
@@ -19,7 +20,8 @@ func main() {
 	defer cancel()
 
 	st := store.NewMemStore(ctx)
-	srv := server.New(st)
+	bus := eventbus.New()
+	srv := server.New(st, bus)
 
 	if err := srv.Serve(ctx, "0.0.0.0:7070"); err != nil {
 		log.Fatal(err)

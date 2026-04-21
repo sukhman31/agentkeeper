@@ -4,9 +4,10 @@ daemon/gen/
 sdk/python/agentkeeper/gen/
 
 # ── Go ────────────────────────────────────────────────────────────────────────
-# Compiled daemon binary
+# Compiled daemon binary (and editor backup copies)
 daemon/agentkeeper
 daemon/agentkeeper.exe
+daemon/agentkeeper.exe~
 
 # ── Python ────────────────────────────────────────────────────────────────────
 # uv-managed virtual environment

@@ -101,7 +101,60 @@ go build ./cmd/agentkeeper
 
 The binary is `daemon/agentkeeper` (or `agentkeeper.exe` on Windows).
 
-> The daemon is a stub until Phase 2 is complete. Building it will succeed but running it will immediately exit.
+## Running the daemon
+
+From the `daemon/` directory:
+
+```
+./agentkeeper.exe       # Windows
+./agentkeeper           # macOS / Linux
+```
+
+Or from the repo root:
+
+```e
+./damon/agentkeeper.exe
+```
+
+You should see:
+
+```
+20:11:54 server.go:54: agentkeeper listening on 0.0.0.0:7070
+```
+
+The daemon blocks until you hit `Ctrl+C`, which drains in-flight RPCs and shuts down cleanly.
+
+## Verifying the daemon with grpcurl
+
+Install grpcurl:
+
+```
+# Windows (Scoop)
+scoop install grpcurl
+
+# Windows (Chocolatey)
+choco install grpcurl
+
+# macOS / Linux
+brew install grpcurl
+```
+
+With the daemon running in one terminal, run in another:
+
+```
+grpcurl -plaintext localhost:7070 list
+```
+
+Expected output:
+
+```
+agentkeeper.v1.ElectionService
+agentkeeper.v1.EntitlementsService
+agentkeeper.v1.LeaseService
+agentkeeper.v1.RegistryService
+```
+
+This works because the daemon has server reflection enabled — grpcurl can introspect the API without the `.proto` file.
 
 ---
 

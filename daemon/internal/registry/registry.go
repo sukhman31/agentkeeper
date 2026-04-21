@@ -1,0 +1,332 @@
+package registry
+
+import (
+	"container/heap"
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"fmt"
+	"sync"
+	"time"
+
+	pb "github.com/agentkeeper/daemon/gen/agentkeeper/v1"
+	"github.com/agentkeeper/daemon/internal/eventbus"
+	"github.com/agentkeeper/daemon/internal/store"
+	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/types/known/timestamppb"
+)
+
+const (
+	agentKeyPrefix  = "agent:"
+	defaultTTL      = 30 * time.Second
+	gracePeriodMult = 3 // UNREACHABLE grace period = TTL * gracePeriodMult
+)
+
+// heapEntry is one slot in the deadline min-heap.
+type heapEntry struct {
+	agentID  string
+	deadline time.Time
+}
+
+// deadlineHeap is a min-heap ordered by deadline, soonest first.
+// Uses lazy deletion: stale entries (whose deadline no longer matches
+// r.deadlines[agentID]) are silently skipped during sweep.
+type deadlineHeap []heapEntry
+
+func (h deadlineHeap) Len() int            { return len(h) }
+func (h deadlineHeap) Less(i, j int) bool  { return h[i].deadline.Before(h[j].deadline) }
+func (h deadlineHeap) Swap(i, j int)       { h[i], h[j] = h[j], h[i] }
+func (h *deadlineHeap) Push(x any)         { *h = append(*h, x.(heapEntry)) }
+func (h *deadlineHeap) Pop() any {
+	old := *h
+	n := len(old)
+	x := old[n-1]
+	*h = old[:n-1]
+	return x
+}
+
+// expiredEntry carries the agent ID and the exact deadline that fired,
+// used after releasing the lock to detect concurrent Heartbeat rescues.
+type expiredEntry struct {
+	id       string
+	deadline time.Time
+}
+
+// Registry manages the full agent lifecycle: registration, heartbeat
+// tracking, status transitions, and event publishing.
+type Registry struct {
+	st  store.Store
+	bus *eventbus.Bus
+
+	mu        sync.Mutex
+	agentIDs  map[string]struct{}      // set of all currently registered agent IDs
+	ttls      map[string]time.Duration // per-agent heartbeat TTL
+	deadlines map[string]time.Time     // current expected deadline per agent
+	hp        deadlineHeap
+}
+
+// New creates a Registry and starts the background sweep goroutine.
+func New(ctx context.Context, st store.Store, bus *eventbus.Bus) *Registry {
+	r := &Registry{
+		st:        st,
+		bus:       bus,
+		agentIDs:  make(map[string]struct{}),
+		ttls:      make(map[string]time.Duration),
+		deadlines: make(map[string]time.Time),
+	}
+	heap.Init(&r.hp)
+	go r.sweep(ctx)
+	return r
+}
+
+// Register stores a new agent and begins tracking its heartbeat deadline.
+func (r *Registry) Register(ctx context.Context, card *pb.AgentCard, ttl time.Duration) (string, error) {
+	if ttl <= 0 {
+		ttl = defaultTTL
+	}
+
+	id := newID()
+	now := time.Now()
+	info := &pb.AgentInfo{
+		AgentId:         id,
+		Card:            card,
+		Status:          pb.AgentStatus_AGENT_STATUS_ALIVE,
+		RegisteredAt:    timestamppb.New(now),
+		LastHeartbeatAt: timestamppb.New(now),
+	}
+
+	if err := r.saveAgent(ctx, info); err != nil {
+		return "", err
+	}
+
+	deadline := now.Add(ttl)
+	r.mu.Lock()
+	r.agentIDs[id] = struct{}{}
+	r.ttls[id] = ttl
+	r.deadlines[id] = deadline
+	heap.Push(&r.hp, heapEntry{agentID: id, deadline: deadline})
+	r.mu.Unlock()
+
+	r.bus.Publish(ctx, "agent.registered", info) //nolint:errcheck
+	return id, nil
+}
+
+// Heartbeat resets the agent's deadline. If the agent was UNREACHABLE it is
+// moved back to ALIVE — a heartbeat is proof the agent is still running.
+func (r *Registry) Heartbeat(ctx context.Context, agentID string) error {
+	info, err := r.loadAgent(ctx, agentID)
+	if err != nil {
+		return err
+	}
+	if info.Status == pb.AgentStatus_AGENT_STATUS_DEAD {
+		return fmt.Errorf("agent %s is dead and cannot heartbeat", agentID)
+	}
+
+	now := time.Now()
+	info.LastHeartbeatAt = timestamppb.New(now)
+	if info.Status == pb.AgentStatus_AGENT_STATUS_UNREACHABLE {
+		info.Status = pb.AgentStatus_AGENT_STATUS_ALIVE
+	}
+	if err := r.saveAgent(ctx, info); err != nil {
+		return err
+	}
+
+	r.mu.Lock()
+	ttl, ok := r.ttls[agentID]
+	if ok {
+		newDeadline := now.Add(ttl)
+		r.deadlines[agentID] = newDeadline
+		// Push a fresh entry; the old one becomes stale and is skipped by sweep.
+		heap.Push(&r.hp, heapEntry{agentID: agentID, deadline: newDeadline})
+	}
+	r.mu.Unlock()
+
+	return nil
+}
+
+// Deregister immediately marks the agent DEAD, bypassing the grace period.
+func (r *Registry) Deregister(ctx context.Context, agentID string) error {
+	info, err := r.loadAgent(ctx, agentID)
+	if err != nil {
+		return err
+	}
+
+	info.Status = pb.AgentStatus_AGENT_STATUS_DEAD
+	if err := r.saveAgent(ctx, info); err != nil {
+		return err
+	}
+
+	r.mu.Lock()
+	delete(r.agentIDs, agentID)
+	delete(r.ttls, agentID)
+	delete(r.deadlines, agentID)
+	r.mu.Unlock()
+
+	r.bus.Publish(ctx, "agent.died", info) //nolint:errcheck
+	return nil
+}
+
+// GetAgent returns the full AgentInfo for any agent regardless of status.
+func (r *Registry) GetAgent(ctx context.Context, agentID string) (*pb.AgentInfo, error) {
+	return r.loadAgent(ctx, agentID)
+}
+
+// Find returns ALIVE agents filtered by tools. Semantic ranking is a stub —
+// Phase 7 replaces this body with ANN search over the Capability Index.
+func (r *Registry) Find(ctx context.Context, _ string, tools []string, limit int) ([]*pb.AgentInfo, error) {
+	if limit <= 0 {
+		limit = 10
+	}
+
+	r.mu.Lock()
+	ids := make([]string, 0, len(r.agentIDs))
+	for id := range r.agentIDs {
+		ids = append(ids, id)
+	}
+	r.mu.Unlock()
+
+	var results []*pb.AgentInfo
+	for _, id := range ids {
+		if len(results) >= limit {
+			break
+		}
+		info, err := r.loadAgent(ctx, id)
+		if err != nil || info.Status != pb.AgentStatus_AGENT_STATUS_ALIVE {
+			continue
+		}
+		if !hasAllTools(info.Card, tools) {
+			continue
+		}
+		results = append(results, info)
+	}
+	return results, nil
+}
+
+// sweep ticks every 500ms and processes agents whose deadlines have elapsed.
+func (r *Registry) sweep(ctx context.Context) {
+	ticker := time.NewTicker(500 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			r.checkExpired(ctx)
+		}
+	}
+}
+
+// checkExpired collects agents whose deadline has passed (under lock), then
+// processes each transition outside the lock to avoid holding it during
+// store and bus operations.
+func (r *Registry) checkExpired(ctx context.Context) {
+	now := time.Now()
+
+	r.mu.Lock()
+	var expired []expiredEntry
+	for r.hp.Len() > 0 {
+		top := r.hp[0]
+		if top.deadline.After(now) {
+			break
+		}
+		heap.Pop(&r.hp)
+
+		// Lazy deletion: skip if this entry is no longer the current deadline.
+		current, ok := r.deadlines[top.agentID]
+		if !ok || !current.Equal(top.deadline) {
+			continue
+		}
+		// Remove from deadlines now. Heartbeat will re-add it if the agent
+		// sends a heartbeat before we process this entry below.
+		delete(r.deadlines, top.agentID)
+		expired = append(expired, expiredEntry{id: top.agentID, deadline: top.deadline})
+	}
+	r.mu.Unlock()
+
+	for _, e := range expired {
+		info, err := r.loadAgent(ctx, e.id)
+		if err != nil {
+			continue
+		}
+
+		// If the agent heartbeated after the deadline that just fired, a
+		// concurrent Heartbeat call already rescued it and pushed a new
+		// deadline. Nothing to do.
+		if info.LastHeartbeatAt.AsTime().After(e.deadline) {
+			continue
+		}
+
+		r.mu.Lock()
+		ttl := r.ttls[e.id]
+		r.mu.Unlock()
+
+		switch info.Status {
+		case pb.AgentStatus_AGENT_STATUS_ALIVE:
+			info.Status = pb.AgentStatus_AGENT_STATUS_UNREACHABLE
+			r.saveAgent(ctx, info)                                     //nolint:errcheck
+			r.bus.Publish(ctx, "agent.unreachable", info)              //nolint:errcheck
+
+			newDeadline := now.Add(ttl * gracePeriodMult)
+			r.mu.Lock()
+			r.deadlines[e.id] = newDeadline
+			heap.Push(&r.hp, heapEntry{agentID: e.id, deadline: newDeadline})
+			r.mu.Unlock()
+
+		case pb.AgentStatus_AGENT_STATUS_UNREACHABLE:
+			info.Status = pb.AgentStatus_AGENT_STATUS_DEAD
+			r.saveAgent(ctx, info)                        //nolint:errcheck
+			r.bus.Publish(ctx, "agent.died", info)        //nolint:errcheck
+
+			r.mu.Lock()
+			delete(r.agentIDs, e.id)
+			delete(r.ttls, e.id)
+			r.mu.Unlock()
+		}
+	}
+}
+
+// ── Helpers ───────────────────────────────────────────────────────────────────
+
+func (r *Registry) loadAgent(ctx context.Context, id string) (*pb.AgentInfo, error) {
+	data, err := r.st.Get(ctx, agentKeyPrefix+id)
+	if err != nil {
+		return nil, fmt.Errorf("agent %s not found", id)
+	}
+	var info pb.AgentInfo
+	if err := proto.Unmarshal(data, &info); err != nil {
+		return nil, fmt.Errorf("unmarshal agent %s: %w", id, err)
+	}
+	return &info, nil
+}
+
+func (r *Registry) saveAgent(ctx context.Context, info *pb.AgentInfo) error {
+	data, err := proto.Marshal(info)
+	if err != nil {
+		return fmt.Errorf("marshal agent %s: %w", info.AgentId, err)
+	}
+	return r.st.Set(ctx, agentKeyPrefix+info.AgentId, data, 0)
+}
+
+func hasAllTools(card *pb.AgentCard, required []string) bool {
+	if len(required) == 0 {
+		return true
+	}
+	toolSet := make(map[string]struct{}, len(card.Tools))
+	for _, t := range card.Tools {
+		toolSet[t] = struct{}{}
+	}
+	for _, t := range required {
+		if _, ok := toolSet[t]; !ok {
+			return false
+		}
+	}
+	return true
+}
+
+func newID() string {
+	b := make([]byte, 16)
+	if _, err := rand.Read(b); err != nil {
+		panic(fmt.Sprintf("crypto/rand failed: %v", err))
+	}
+	return hex.EncodeToString(b)
+}

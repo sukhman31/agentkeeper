@@ -13,6 +13,17 @@ import (
 	"google.golang.org/grpc/reflection"
 )
 
+// Handlers holds the service implementations to register with the gRPC server.
+// Fields left nil fall back to the built-in Unimplemented stub, which returns
+// UNIMPLEMENTED for every RPC — the correct signal while a phase is pending.
+// Each phase populates one more field without changing New()'s signature.
+type Handlers struct {
+	Registry     pb.RegistryServiceServer
+	Lease        pb.LeaseServiceServer
+	Election     pb.ElectionServiceServer
+	Entitlements pb.EntitlementsServiceServer
+}
+
 // Server wraps the gRPC server and holds shared infrastructure.
 type Server struct {
 	grpc  *grpc.Server
@@ -20,17 +31,27 @@ type Server struct {
 	bus   *eventbus.Bus
 }
 
-// New creates a gRPC server with all four services registered.
-// Watch is the only RPC with a real implementation at this phase —
-// the rest still return UNIMPLEMENTED until phases 4-8.
-func New(st store.Store, bus *eventbus.Bus) *Server {
+// New creates a gRPC server, registers all four services (falling back to
+// stubs for nil handlers), and enables server reflection.
+func New(st store.Store, bus *eventbus.Bus, h Handlers) *Server {
+	if h.Registry == nil {
+		h.Registry = &registryStub{bus: bus}
+	}
+	if h.Lease == nil {
+		h.Lease = &leaseStub{}
+	}
+	if h.Election == nil {
+		h.Election = &electionStub{}
+	}
+	if h.Entitlements == nil {
+		h.Entitlements = &entitlementsStub{}
+	}
+
 	g := grpc.NewServer()
-
-	pb.RegisterRegistryServiceServer(g, &registryStub{bus: bus})
-	pb.RegisterLeaseServiceServer(g, &leaseStub{})
-	pb.RegisterElectionServiceServer(g, &electionStub{})
-	pb.RegisterEntitlementsServiceServer(g, &entitlementsStub{})
-
+	pb.RegisterRegistryServiceServer(g, h.Registry)
+	pb.RegisterLeaseServiceServer(g, h.Lease)
+	pb.RegisterElectionServiceServer(g, h.Election)
+	pb.RegisterEntitlementsServiceServer(g, h.Entitlements)
 	reflection.Register(g)
 
 	return &Server{grpc: g, store: st, bus: bus}
@@ -52,17 +73,13 @@ func (s *Server) Serve(ctx context.Context, addr string) error {
 	return s.grpc.Serve(lis)
 }
 
-// ── Registry stub ─────────────────────────────────────────────────────────────
+// ── Fallback stubs (used when a handler is not yet implemented) ───────────────
 
 type registryStub struct {
 	pb.UnimplementedRegistryServiceServer
 	bus *eventbus.Bus
 }
 
-// Watch is the first live RPC. It subscribes to the Event Bus for the
-// requested topic prefixes and streams events to the client until they
-// disconnect. The subscription is cleaned up automatically when the
-// stream context is cancelled.
 func (h *registryStub) Watch(req *pb.WatchRequest, stream pb.RegistryService_WatchServer) error {
 	sub := h.bus.Subscribe(stream.Context(), req.Topics)
 	for event := range sub.Ch() {
@@ -73,16 +90,6 @@ func (h *registryStub) Watch(req *pb.WatchRequest, stream pb.RegistryService_Wat
 	return nil
 }
 
-// ── Remaining stubs (replaced in phases 4-8) ─────────────────────────────────
-
-type leaseStub struct {
-	pb.UnimplementedLeaseServiceServer
-}
-
-type electionStub struct {
-	pb.UnimplementedElectionServiceServer
-}
-
-type entitlementsStub struct {
-	pb.UnimplementedEntitlementsServiceServer
-}
+type leaseStub struct{ pb.UnimplementedLeaseServiceServer }
+type electionStub struct{ pb.UnimplementedElectionServiceServer }
+type entitlementsStub struct{ pb.UnimplementedEntitlementsServiceServer }

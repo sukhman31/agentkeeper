@@ -7,6 +7,7 @@ import (
 	"os/signal"
 	"syscall"
 
+	"github.com/agentkeeper/daemon/internal/election"
 	"github.com/agentkeeper/daemon/internal/eventbus"
 	"github.com/agentkeeper/daemon/internal/lease"
 	"github.com/agentkeeper/daemon/internal/registry"
@@ -25,10 +26,12 @@ func main() {
 	bus := eventbus.New()
 	reg := registry.New(ctx, st, bus)
 	lm := lease.New(ctx, st, bus)
+	el := election.New(ctx, bus)
 
 	srv := server.New(st, bus, server.Handlers{
 		Registry: registry.NewHandler(reg, bus),
 		Lease:    lease.NewHandler(lm),
+		Election: election.NewHandler(el, bus),
 	})
 
 	if err := srv.Serve(ctx, "0.0.0.0:7070"); err != nil {

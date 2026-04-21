@@ -206,6 +206,104 @@ assert_contains "AcquireLease: acquired after release" '"acquired": true' "$out"
 
 echo ""
 
+# ── Phase 6: leader election ──────────────────────────────────────────────────
+
+echo "Phase 6 — Leader Election"
+
+# Register two orchestrator agents
+out=$(grpc -d '{"card": {"name": "orch-1", "description": "Orchestrator 1", "version": "1.0.0", "tools": []}, "ttl_seconds": 30}' \
+  agentkeeper.v1.RegistryService/Register)
+ORCH_1=$(echo "$out" | grep -o '"agentId": *"[^"]*"' | grep -o '"[^"]*"$' | tr -d '"')
+
+out=$(grpc -d '{"card": {"name": "orch-2", "description": "Orchestrator 2", "version": "1.0.0", "tools": []}, "ttl_seconds": 30}' \
+  agentkeeper.v1.RegistryService/Register)
+ORCH_2=$(echo "$out" | grep -o '"agentId": *"[^"]*"' | grep -o '"[^"]*"$' | tr -d '"')
+
+# Both campaign for the same group
+out=$(grpc -d "{\"group\": \"orchestrator:pipeline-A\", \"agent_id\": \"$ORCH_1\"}" \
+  agentkeeper.v1.ElectionService/Campaign)
+print_response "Campaign (orch-1)" "$out"
+assert_contains "Campaign: returns state" "leaderAgentId" "$out"
+
+out=$(grpc -d "{\"group\": \"orchestrator:pipeline-A\", \"agent_id\": \"$ORCH_2\"}" \
+  agentkeeper.v1.ElectionService/Campaign)
+print_response "Campaign (orch-2)" "$out"
+assert_contains "Campaign: returns state" "leaderAgentId" "$out"
+
+# Exactly one of the two agents should be leader
+LEADER=$(echo "$out" | grep -o '"leaderAgentId": *"[^"]*"' | grep -o '"[^"]*"$' | tr -d '"')
+if [[ "$LEADER" == "$ORCH_1" || "$LEADER" == "$ORCH_2" ]]; then
+  ok "Election: one of the two agents is leader"
+else
+  fail "Election: expected one of orch-1 or orch-2 as leader" "got: $LEADER"
+fi
+
+# Campaign is idempotent — calling again returns same state, same leader
+out2=$(grpc -d "{\"group\": \"orchestrator:pipeline-A\", \"agent_id\": \"$ORCH_1\"}" \
+  agentkeeper.v1.ElectionService/Campaign)
+LEADER2=$(echo "$out2" | grep -o '"leaderAgentId": *"[^"]*"' | grep -o '"[^"]*"$' | tr -d '"')
+if [[ "$LEADER" == "$LEADER2" ]]; then
+  ok "Campaign: idempotent — leader unchanged on repeat call"
+else
+  fail "Campaign: idempotent" "leader changed from $LEADER to $LEADER2"
+fi
+
+# Determine who is leader and who is standby, then resign the leader
+if [[ "$LEADER" == "$ORCH_1" ]]; then
+  STANDBY="$ORCH_2"
+else
+  STANDBY="$ORCH_1"
+fi
+
+out=$(grpc -d "{\"group\": \"orchestrator:pipeline-A\", \"agent_id\": \"$LEADER\"}" \
+  agentkeeper.v1.ElectionService/Resign)
+print_response "Resign (leader)" "$out"
+assert_not_contains "Resign: no error" "Code:" "$out"
+
+# After resign, standby should become the new leader
+out=$(grpc -d "{\"group\": \"orchestrator:pipeline-A\", \"agent_id\": \"$STANDBY\"}" \
+  agentkeeper.v1.ElectionService/Campaign)
+print_response "Campaign (standby after resign)" "$out"
+NEW_LEADER=$(echo "$out" | grep -o '"leaderAgentId": *"[^"]*"' | grep -o '"[^"]*"$' | tr -d '"')
+if [[ "$NEW_LEADER" == "$STANDBY" ]]; then
+  ok "Re-election: standby becomes leader after resign"
+else
+  fail "Re-election: standby becomes leader after resign" "got: $NEW_LEADER, expected: $STANDBY"
+fi
+
+# Register a third orchestrator and verify it does NOT unseat the current leader
+out=$(grpc -d '{"card": {"name": "orch-3", "description": "Orchestrator 3", "version": "1.0.0", "tools": []}, "ttl_seconds": 30}' \
+  agentkeeper.v1.RegistryService/Register)
+ORCH_3=$(echo "$out" | grep -o '"agentId": *"[^"]*"' | grep -o '"[^"]*"$' | tr -d '"')
+
+out=$(grpc -d "{\"group\": \"orchestrator:pipeline-A\", \"agent_id\": \"$ORCH_3\"}" \
+  agentkeeper.v1.ElectionService/Campaign)
+print_response "Campaign (orch-3 joins)" "$out"
+AFTER_JOIN=$(echo "$out" | grep -o '"leaderAgentId": *"[^"]*"' | grep -o '"[^"]*"$' | tr -d '"')
+if [[ "$AFTER_JOIN" == "$STANDBY" ]]; then
+  ok "Stability: new candidate joining does not unseat current leader"
+else
+  fail "Stability: new candidate joining does not unseat current leader" "leader changed to: $AFTER_JOIN"
+fi
+
+# Agent death triggers re-election — deregister the current leader
+out=$(grpc -d "{\"agent_id\": \"$STANDBY\"}" agentkeeper.v1.RegistryService/Deregister)
+print_response "Deregister (current leader)" "$out"
+sleep 1
+
+# orch-3 should now be leader
+out=$(grpc -d "{\"group\": \"orchestrator:pipeline-A\", \"agent_id\": \"$ORCH_3\"}" \
+  agentkeeper.v1.ElectionService/Campaign)
+print_response "Campaign (orch-3 after leader death)" "$out"
+FINAL_LEADER=$(echo "$out" | grep -o '"leaderAgentId": *"[^"]*"' | grep -o '"[^"]*"$' | tr -d '"')
+if [[ "$FINAL_LEADER" == "$ORCH_3" ]]; then
+  ok "Agent death: re-election fires and remaining candidate becomes leader"
+else
+  fail "Agent death: re-election fires and remaining candidate becomes leader" "got: $FINAL_LEADER, expected: $ORCH_3"
+fi
+
+echo ""
+
 # ── Summary ───────────────────────────────────────────────────────────────────
 
 echo "Results: $PASS passed, $FAIL failed"

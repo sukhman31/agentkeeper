@@ -81,6 +81,8 @@ with client.register(
 
 ## Connecting
 
+**Sidecar mode** — connect to a daemon that is already running:
+
 ```python
 # Default: localhost:7070
 client = AgentKeeperClient()
@@ -92,6 +94,28 @@ client = AgentKeeperClient(host="agentkeeper.internal", port=7070)
 with AgentKeeperClient() as client:
     ...
 ```
+
+**Embedded mode** — the SDK finds and starts the daemon for you. Useful for local development and tests. The daemon process is shut down automatically when the client closes:
+
+```python
+# SDK locates the binary and starts it on a free port
+with AgentKeeperClient.embedded() as client:
+    with client.register("my-agent", ...) as agent:
+        ...
+# daemon is stopped here
+
+# Explicit binary path or port
+client = AgentKeeperClient.embedded(
+    binary="/usr/local/bin/agentkeeper",
+    port=9090,
+)
+```
+
+Binary resolution order for embedded mode:
+1. `binary=` argument
+2. `AGENTKEEPER_BIN` environment variable
+3. `agentkeeper` on `PATH`
+4. `./daemon/agentkeeper` relative to the project root (dev layout)
 
 ## Agent Registry
 

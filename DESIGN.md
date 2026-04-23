@@ -196,7 +196,30 @@ One ABAC rule. `subject`, `action`, and `resource` all support glob wildcards (`
 | Sidecar | One daemon process per host, agents connect to `localhost:7070` | Single-server production |
 | Cluster | 3 or 5 daemon nodes with Raft consensus; agents connect to any node | HA production, Kubernetes StatefulSet |
 
-Cluster mode is Phase 11. Embedded and sidecar are Phase 11 as well. Phases 2–10 target a single-node daemon.
+Cluster mode is a future phase. Embedded and sidecar are Phase 10. Phases 2–10 target a single-node daemon.
+
+---
+
+### TaskService (Phase 12)
+
+A first-class task queue built on top of the existing primitives. Removes the need for implementers to manage their own task storage, queueing, and requeue logic.
+
+**Task state machine:** `PENDING → CLAIMED → COMPLETED` or `CLAIMED → FAILED → PENDING` (up to `max_retries`). Claimed tasks whose lease expires or whose agent dies are automatically requeued to `PENDING` via internal event bus subscriptions.
+
+**RPCs:**
+
+| RPC | Request | Response | Notes |
+|---|---|---|---|
+| `CreateTask` | `input` (bytes) + `type` + optional `required_tools` + `max_retries` | `Task` | Orchestrator calls this on incoming requests |
+| `ClaimTask` | `agent_id` + optional `required_tools` filter | `Task` | Agent claims next PENDING task matching its tools; blocks until one is available |
+| `CompleteTask` | `task_id` + `agent_id` + `output` (bytes) | empty | Marks COMPLETED, stores output |
+| `FailTask` | `task_id` + `agent_id` + `reason` | empty | Increments retry count; requeues to PENDING or marks DEAD if retries exhausted |
+| `GetTask` | `task_id` | `Task` | Inspect any task by ID |
+| `ListTasks` | optional `status` filter | `[]Task` | Monitoring and admin |
+
+**Task routing:** `ClaimTask` uses the capability index to match tasks' `required_tools` against the claiming agent's registered tools. An agent with `tools=["browser"]` will only be given tasks that require `browser`.
+
+**Auto-requeue triggers:** The daemon subscribes internally to `lease.expired` and `agent.died`. Both transitions immediately requeue any CLAIMED tasks owned by the affected lease/agent without waiting for the next `ClaimTask` call.
 
 ---
 
@@ -214,5 +237,6 @@ Cluster mode is Phase 11. Embedded and sidecar are Phase 11 as well. Phases 2–
 | 7 | Capability Index | Complete |
 | 8 | Entitlements | Complete |
 | 9 | Python SDK | Complete |
-| 10 | Deployment modes | Pending |
+| 10 | Deployment modes | Complete |
 | 11 | HTTP/REST bridge + observability | Pending |
+| 12 | Task Service | Pending |

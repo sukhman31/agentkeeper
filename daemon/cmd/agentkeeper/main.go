@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"flag"
 	"log"
 	"os"
 	"os/signal"
@@ -18,6 +19,9 @@ import (
 )
 
 func main() {
+	addr := flag.String("addr", "0.0.0.0:7070", "gRPC listen address")
+	flag.Parse()
+
 	log.SetOutput(os.Stderr)
 	log.SetFlags(log.Ltime | log.Lshortfile)
 
@@ -39,7 +43,7 @@ func main() {
 		Entitlements: entitle.NewHandler(ent),
 	})
 
-	if err := srv.Serve(ctx, "0.0.0.0:7070"); err != nil {
+	if err := srv.Serve(ctx, *addr); err != nil {
 		log.Fatal(err)
 	}
 }

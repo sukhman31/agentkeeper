@@ -4,6 +4,7 @@ from typing import Callable, Optional
 
 import grpc
 
+from agentkeeper._embedded import EmbeddedDaemon
 from agentkeeper.v1 import agentkeeper_pb2 as pb
 from agentkeeper.v1 import agentkeeper_pb2_grpc as stubs
 
@@ -174,9 +175,40 @@ class AgentKeeperClient:
         self._lease = stubs.LeaseServiceStub(self._channel)
         self._election = stubs.ElectionServiceStub(self._channel)
         self._entitlements = stubs.EntitlementsServiceStub(self._channel)
+        self._daemon: Optional[EmbeddedDaemon] = None
+
+    @classmethod
+    def embedded(
+        cls,
+        binary: Optional[str] = None,
+        port: Optional[int] = None,
+    ) -> "AgentKeeperClient":
+        """Start a daemon subprocess and return a client connected to it.
+
+        The daemon is shut down automatically when client.close() is called or
+        the context manager exits. Useful for local development and tests —
+        no separate daemon process needed::
+
+            with AgentKeeperClient.embedded() as client:
+                with client.register("my-agent", ...) as agent:
+                    ...
+
+        binary: explicit path to the agentkeeper binary. If omitted, the SDK
+                searches AGENTKEEPER_BIN, PATH, then ./daemon/agentkeeper.
+        port:   port for the daemon to listen on. A free port is chosen
+                automatically if omitted.
+        """
+        daemon = EmbeddedDaemon(binary=binary, port=port)
+        daemon.start()
+        client = cls(host="127.0.0.1", port=daemon.port)
+        client._daemon = daemon
+        return client
 
     def close(self) -> None:
         self._channel.close()
+        if self._daemon is not None:
+            self._daemon.stop()
+            self._daemon = None
 
     def __enter__(self) -> "AgentKeeperClient":
         return self

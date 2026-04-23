@@ -8,6 +8,7 @@ import (
 
 	pb "github.com/agentkeeper/daemon/gen/agentkeeper/v1"
 	"github.com/agentkeeper/daemon/internal/eventbus"
+	"github.com/agentkeeper/daemon/internal/observe"
 	"github.com/agentkeeper/daemon/internal/store"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/reflection"
@@ -47,7 +48,7 @@ func New(st store.Store, bus *eventbus.Bus, h Handlers) *Server {
 		h.Entitlements = &entitlementsStub{}
 	}
 
-	g := grpc.NewServer()
+	g := grpc.NewServer(grpc.UnaryInterceptor(observe.UnaryInterceptor))
 	pb.RegisterRegistryServiceServer(g, h.Registry)
 	pb.RegisterLeaseServiceServer(g, h.Lease)
 	pb.RegisterElectionServiceServer(g, h.Election)

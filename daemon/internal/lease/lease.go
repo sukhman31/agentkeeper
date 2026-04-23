@@ -35,6 +35,13 @@ type Manager struct {
 	agentLeases map[string]map[string]struct{} // agent_id → set of held task_ids
 }
 
+// ActiveCount returns the number of leases currently held.
+func (m *Manager) ActiveCount() int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return len(m.leaseExpiry)
+}
+
 // New creates a Manager and starts two background goroutines:
 // one that sweeps expired leases and one that listens for agent.died events.
 func New(ctx context.Context, st store.Store, bus *eventbus.Bus) *Manager {

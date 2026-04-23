@@ -14,14 +14,16 @@ import (
 	"github.com/agentkeeper/daemon/internal/entitle"
 	"github.com/agentkeeper/daemon/internal/eventbus"
 	"github.com/agentkeeper/daemon/internal/lease"
+	"github.com/agentkeeper/daemon/internal/observe"
 	"github.com/agentkeeper/daemon/internal/registry"
 	"github.com/agentkeeper/daemon/internal/server"
 	"github.com/agentkeeper/daemon/internal/store"
 )
 
 func main() {
-	addr    := flag.String("addr", "0.0.0.0:7070", "gRPC listen address")
-	dataDir := flag.String("data-dir", "", "directory for JSON persistence files (empty = no persistence)")
+	addr        := flag.String("addr", "0.0.0.0:7070", "gRPC listen address")
+	metricsAddr := flag.String("metrics-addr", "0.0.0.0:9090", "HTTP address for /healthz and /metrics")
+	dataDir     := flag.String("data-dir", "", "directory for JSON persistence files (empty = no persistence)")
 	flag.Parse()
 
 	log.SetOutput(os.Stderr)
@@ -49,6 +51,12 @@ func main() {
 			log.Fatalf("registry persistence: %v", err)
 		}
 	}
+
+	go func() {
+		if err := observe.Serve(ctx, *metricsAddr, reg.AliveCount, lm.ActiveCount); err != nil {
+			log.Printf("metrics server: %v", err)
+		}
+	}()
 
 	srv := server.New(st, bus, server.Handlers{
 		Registry:     registry.NewHandler(reg, bus),

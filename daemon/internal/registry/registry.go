@@ -102,6 +102,13 @@ func New(ctx context.Context, st store.Store, bus *eventbus.Bus, idx *capability
 	return r
 }
 
+// AliveCount returns the number of agents currently being tracked (ALIVE or UNREACHABLE).
+func (r *Registry) AliveCount() int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return len(r.agentIDs)
+}
+
 // WithPersistence attaches a JSON file for agent persistence and restores any
 // previously saved agents as DEAD (for audit continuity). Call once before use.
 func (r *Registry) WithPersistence(ctx context.Context, filePath string) error {

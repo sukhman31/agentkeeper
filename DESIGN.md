@@ -238,5 +238,5 @@ A first-class task queue built on top of the existing primitives. Removes the ne
 | 8 | Entitlements | Complete |
 | 9 | Python SDK | Complete |
 | 10 | Deployment modes | Complete |
-| 11 | HTTP/REST bridge + observability | Pending |
+| 11 | Observability: /healthz + /metrics (Prometheus) | Complete |
 | 12 | Task Service | Pending |

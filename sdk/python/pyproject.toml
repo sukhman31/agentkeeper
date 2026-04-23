@@ -6,6 +6,7 @@ build-backend = "hatchling.build"
 name = "agentkeeper"
 version = "0.1.0"
 description = "Coordination infrastructure for AI agents — registry, leases, leader election, and entitlements over gRPC"
+readme = "README.md"
 requires-python = ">=3.10"
 license = { text = "MIT" }
 keywords = ["ai", "agents", "grpc", "coordination", "multi-agent", "llm", "orchestration"]

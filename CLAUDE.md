@@ -1,15 +1,16 @@
 # AgentKeeper — Claude Code Rules
 
 ## Documentation
-- Only two .md files are allowed in this repo: `DESIGN.md` and `SETUP.md`.
-- Never create any other .md file (no README.md, no CHANGELOG.md, nothing else).
+- Only three .md files are allowed in this repo: `DESIGN.md`, `SETUP.md`, and `sdk/python/README.md`.
+- Never create any other .md file (no CHANGELOG.md, nothing else).
 - Keep `DESIGN.md` updated whenever a design decision is made.
 - Keep `SETUP.md` updated whenever a new tool, dependency, or step is required to run the project.
+- Keep `sdk/python/README.md` updated whenever the public SDK surface changes.
 
 ## Scope
 - No TypeScript SDK. Python SDK only (`sdk/python/`).
 - Daemon is Go. Proto definitions live in `proto/agentkeeper/v1/`.
-- Generated Go code goes to `daemon/gen/`. Generated Python code goes to `sdk/python/agentkeeper/gen/`.
+- Generated Go code goes to `daemon/gen/`. Generated Python code goes to `sdk/python/agentkeeper/v1/`.
 - Never edit generated files manually.
 
 ## Python tooling

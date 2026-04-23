@@ -27,6 +27,10 @@ build/
 .coverage
 htmlcov/
 
+# ── Runtime data ──────────────────────────────────────────────────────────────
+# Default persistence directory created by --data-dir ./data
+data/
+
 # ── OS ────────────────────────────────────────────────────────────────────────
 .DS_Store
 Thumbs.db

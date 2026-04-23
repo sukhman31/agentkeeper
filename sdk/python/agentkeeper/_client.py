@@ -1,6 +1,6 @@
 import threading
 import time
-from typing import Optional
+from typing import Callable, Optional
 
 import grpc
 
@@ -15,6 +15,7 @@ from agentkeeper._convert import (
     lease_from_pb,
     policy_from_pb,
     policy_to_pb,
+    watch_event_from_pb,
 )
 from agentkeeper._types import (
     AgentCard,
@@ -24,7 +25,33 @@ from agentkeeper._types import (
     Lease,
     Policy,
     PolicyEffect,
+    WatchEvent,
 )
+
+
+class Subscription:
+    """Handle returned by client.watch() and client.watch_election().
+
+    Call cancel() to stop receiving events and clean up the background thread.
+    Can also be used as a context manager::
+
+        with client.watch(["agent."], on_event):
+            time.sleep(60)  # receive events for 60 seconds
+    """
+
+    def __init__(self, thread: threading.Thread, call) -> None:
+        self._thread = thread
+        self._call = call
+
+    def cancel(self) -> None:
+        self._call.cancel()
+        self._thread.join(timeout=2)
+
+    def __enter__(self) -> "Subscription":
+        return self
+
+    def __exit__(self, *_) -> None:
+        self.cancel()
 
 
 class AgentHandle:
@@ -293,3 +320,73 @@ class AgentKeeperClient:
             pb.CheckPolicyRequest(subject=subject, action=action, resource=resource)
         )
         return check_result_from_pb(resp)
+
+    # ── Event Bus ─────────────────────────────────────────────────────────────
+
+    def watch(
+        self,
+        topics: list[str],
+        callback: Callable[[WatchEvent], None],
+    ) -> Subscription:
+        """Subscribe to Event Bus topics. Calls callback in a background thread.
+
+        topics is a list of prefix strings — "agent." matches agent.registered,
+        agent.died, agent.unreachable. An empty list subscribes to all topics.
+
+        Returns a Subscription. Call cancel() or use as a context manager to
+        stop receiving events::
+
+            sub = client.watch(["agent.died", "lease.expired"], handle_event)
+            # ... later ...
+            sub.cancel()
+        """
+        call = self._registry.Watch(pb.WatchRequest(topics=topics))
+
+        def _run() -> None:
+            try:
+                for event in call:
+                    callback(watch_event_from_pb(event))
+            except grpc.RpcError:
+                pass
+
+        thread = threading.Thread(target=_run, daemon=True,
+                                  name="agentkeeper-watch")
+        thread.start()
+        return Subscription(thread, call)
+
+    def watch_election(
+        self,
+        group: str,
+        callback: Callable[[ElectionState], None],
+    ) -> Subscription:
+        """Subscribe to leadership changes for a named election group.
+
+        Calls callback every time the leader changes for group. The callback
+        receives an ElectionState with the new leader_agent_id and term.
+
+        Returns a Subscription. Call cancel() or use as a context manager::
+
+            def on_change(state):
+                if state.leader_agent_id == my_agent_id:
+                    become_active()
+                else:
+                    become_standby()
+
+            sub = client.watch_election("orchestrator:pipeline-A", on_change)
+        """
+        call = self._election.WatchElection(pb.WatchElectionRequest(group=group))
+
+        def _run() -> None:
+            try:
+                for event in call:
+                    state_msg = pb.ElectionState()
+                    if event.payload.Is(pb.ElectionState.DESCRIPTOR):
+                        event.payload.Unpack(state_msg)
+                        callback(election_state_from_pb(state_msg))
+            except grpc.RpcError:
+                pass
+
+        thread = threading.Thread(target=_run, daemon=True,
+                                  name=f"agentkeeper-watch-election-{group}")
+        thread.start()
+        return Subscription(thread, call)

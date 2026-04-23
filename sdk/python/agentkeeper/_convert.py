@@ -11,6 +11,7 @@ from agentkeeper._types import (
     Lease,
     Policy,
     PolicyEffect,
+    WatchEvent,
 )
 
 _STATUS_MAP = {
@@ -105,3 +106,26 @@ def policy_from_pb(proto: pb.Policy) -> Policy:
 
 def check_result_from_pb(proto: pb.CheckPolicyResponse) -> CheckResult:
     return CheckResult(allowed=proto.allowed, reason=proto.reason)
+
+
+def watch_event_from_pb(proto: pb.Event) -> WatchEvent:
+    payload = None
+    if proto.payload.Is(pb.AgentInfo.DESCRIPTOR):
+        msg = pb.AgentInfo()
+        proto.payload.Unpack(msg)
+        payload = agent_info_from_pb(msg)
+    elif proto.payload.Is(pb.Lease.DESCRIPTOR):
+        msg = pb.Lease()
+        proto.payload.Unpack(msg)
+        payload = lease_from_pb(msg)
+    elif proto.payload.Is(pb.ElectionState.DESCRIPTOR):
+        msg = pb.ElectionState()
+        proto.payload.Unpack(msg)
+        payload = election_state_from_pb(msg)
+
+    return WatchEvent(
+        topic=proto.topic,
+        sequence=proto.sequence_number,
+        timestamp=_ts(proto.occurred_at),
+        payload=payload,
+    )

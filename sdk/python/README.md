@@ -26,28 +26,57 @@ The SDK connects to a running AgentKeeper daemon. Download the binary for your p
 
 ## Quick start
 
+The typical flow has two sides: an **orchestrator** that creates tasks and assigns them, and **agents** that register and do the work.
+
 ```python
-from agentkeeper import AgentKeeperClient, PolicyEffect
+import uuid
+from agentkeeper import AgentKeeperClient, AgentInfo, WatchEvent
 
 client = AgentKeeperClient(host="localhost", port=7070)
 
-# Register an agent — heartbeat runs automatically in the background
+# ── Orchestrator side ──────────────────────────────────────────────────────
+
+# React to events in real time — no polling needed
+def on_event(event: WatchEvent):
+    if event.topic == "agent.died":
+        agent: AgentInfo = event.payload
+        print(f"Agent {agent.card.name} died — reassigning its tasks")
+        reassign_tasks_for(agent.agent_id)
+
+sub = client.watch(["agent."], on_event)
+
+# Create a task — task_id is whatever ID your system uses (database row,
+# queue message ID, UUID). AgentKeeper doesn't create tasks; it coordinates
+# who works on them.
+task_id = f"task:{uuid.uuid4()}"
+
+# Find the best available agent for the work
+agents = client.find(query="fetch and parse web pages", tools=["browser"])
+for agent in agents:
+    lease = client.acquire_lease(task_id, agent.agent_id, ttl=120)
+    if lease:
+        print(f"Assigned {task_id} to {agent.card.name}")
+        send_task_to_agent(agent.agent_id, task_id)
+        break  # one winner, everyone else is locked out
+
+# ── Agent side ─────────────────────────────────────────────────────────────
+
 with client.register(
     name="scraper-1",
     description="Fetches and parses web pages",
     version="1.0.0",
     tools=["browser", "http_client"],
 ) as agent:
-    print(agent.agent_id)  # e.g. "a3f9..."
+    # Heartbeat runs automatically in the background.
+    # The agent stays ALIVE as long as this block is running.
 
-    # Acquire an exclusive lease for a task
-    lease = client.acquire_lease("task:scrape-homepage", agent.agent_id, ttl=60)
-    if lease:
-        with lease:
-            print("I own this task, doing work...")
-            # lease is released automatically on exit
+    task_id = receive_task_assignment()  # from orchestrator
 
-# Agent is deregistered automatically when the `with` block exits
+    with client.acquire_lease(task_id, agent.agent_id, ttl=120) as lease:
+        do_work(task_id)
+    # lease released automatically on exit
+
+# Agent deregistered automatically on exit — triggers agent.died on the bus
 ```
 
 ## Connecting
@@ -266,6 +295,108 @@ scraper_policies = client.list_policies(subject_prefix="agent:scraper")
 
 # Delete by id
 client.delete_policy("deny-scraper-write")
+```
+
+## Event Bus
+
+The event bus is the reactive layer. Instead of polling `get_agent()` in a loop to detect deaths or checking election state on a timer, you subscribe once and receive events as they happen.
+
+### watch()
+
+```python
+from agentkeeper import WatchEvent, AgentInfo, Lease
+
+def on_event(event: WatchEvent):
+    print(event.topic)      # e.g. "agent.died"
+    print(event.sequence)   # globally monotonic — detect gaps for replay
+    print(event.timestamp)  # datetime (UTC)
+    print(event.payload)    # AgentInfo | Lease | ElectionState | None
+
+# Subscribe to a topic prefix — "agent." matches agent.registered,
+# agent.died, agent.unreachable
+sub = client.watch(["agent."], on_event)
+
+# Subscribe to multiple prefixes
+sub = client.watch(["agent.", "lease."], on_event)
+
+# Empty list = all topics
+sub = client.watch([], on_event)
+
+# Stop receiving events
+sub.cancel()
+```
+
+Use as a context manager to automatically cancel on exit:
+
+```python
+with client.watch(["agent.died"], on_event):
+    run_pipeline()
+# subscription cancelled here
+```
+
+**Built-in topics and their payload types:**
+
+| Topic | Payload type | Fired when |
+|---|---|---|
+| `agent.registered` | `AgentInfo` | An agent calls `register()` |
+| `agent.unreachable` | `AgentInfo` | First missed heartbeat deadline |
+| `agent.died` | `AgentInfo` | Agent dead — deregistered or heartbeat timeout |
+| `lease.acquired` | `Lease` | An agent wins a lease |
+| `lease.renewed` | `Lease` | An agent renews its lease |
+| `lease.expired` | `Lease` | A lease TTL elapsed with no renewal |
+| `lease.released` | `Lease` | An agent explicitly released its lease |
+| `leader.changed` | `ElectionState` | Leadership changed in any election group |
+
+### Practical orchestrator pattern
+
+```python
+import uuid
+from agentkeeper import WatchEvent, AgentInfo, Lease
+
+# task registry — in production this would be a database
+active_tasks: dict[str, str] = {}  # task_id → agent_id
+
+def on_agent_died(event: WatchEvent):
+    dead_agent: AgentInfo = event.payload
+    # find all tasks held by this agent and reassign them
+    for task_id, holder in list(active_tasks.items()):
+        if holder == dead_agent.agent_id:
+            reassign(task_id)
+
+def on_lease_expired(event: WatchEvent):
+    lease: Lease = event.payload
+    # a task went unfinished — put it back in the queue
+    requeue(lease.task_id)
+
+def on_event(event: WatchEvent):
+    if event.topic == "agent.died":
+        on_agent_died(event)
+    elif event.topic == "lease.expired":
+        on_lease_expired(event)
+
+with client.watch(["agent.died", "lease.expired"], on_event):
+    run_forever()
+```
+
+### watch_election()
+
+Standby orchestrators use `watch_election()` to know the moment they become leader — no polling, no delay:
+
+```python
+my_agent_id = agent.agent_id
+
+def on_leader_change(state):
+    if state.leader_agent_id == my_agent_id:
+        print(f"I am now the leader (term {state.term})")
+        become_active()
+    else:
+        print(f"Standby — leader is {state.leader_agent_id}")
+        become_standby()
+
+with client.watch_election("orchestrator:pipeline-A", on_leader_change):
+    # blocks or does standby work — on_leader_change fires whenever
+    # leadership changes for this group
+    wait_indefinitely()
 ```
 
 ## Data types

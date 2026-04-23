@@ -1,4 +1,4 @@
-from agentkeeper._client import AgentHandle, AgentKeeperClient, LeaseHandle
+from agentkeeper._client import AgentHandle, AgentKeeperClient, LeaseHandle, Subscription
 from agentkeeper._types import (
     AgentCard,
     AgentInfo,
@@ -8,12 +8,14 @@ from agentkeeper._types import (
     Lease,
     Policy,
     PolicyEffect,
+    WatchEvent,
 )
 
 __all__ = [
     "AgentKeeperClient",
     "AgentHandle",
     "LeaseHandle",
+    "Subscription",
     "AgentCard",
     "AgentInfo",
     "AgentStatus",
@@ -22,4 +24,5 @@ __all__ = [
     "Policy",
     "PolicyEffect",
     "CheckResult",
+    "WatchEvent",
 ]

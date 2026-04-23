@@ -6,12 +6,14 @@ Start it with: make build && ./daemon/agentkeeper
 Run with:      cd sdk/python && uv run pytest tests/test_sdk.py -v
 """
 
+import time
 import pytest
 
 from agentkeeper import (
     AgentKeeperClient,
     AgentStatus,
     PolicyEffect,
+    WatchEvent,
 )
 
 
@@ -186,3 +188,75 @@ def test_list_policies_prefix_filter(client):
 
     client.delete_policy("sdk-list-a")
     client.delete_policy("sdk-list-b")
+
+
+# ── Event Bus ─────────────────────────────────────────────────────────────────
+
+def test_watch_receives_agent_registered(client):
+    received: list[WatchEvent] = []
+
+    with client.watch(["agent.registered"], received.append):
+        with client.register("sdk-watch-agent", "Watch test agent", "1.0.0"):
+            time.sleep(0.3)
+
+    assert any(
+        e.topic == "agent.registered"
+        and isinstance(e.payload, __import__("agentkeeper").AgentInfo)
+        and e.payload.card.name == "sdk-watch-agent"
+        for e in received
+    )
+
+
+def test_watch_receives_agent_died(client):
+    died: list[WatchEvent] = []
+
+    with client.watch(["agent.died"], died.append):
+        with client.register("sdk-watch-die", "Watch die test", "1.0.0") as agent:
+            aid = agent.agent_id
+        time.sleep(0.3)
+
+    assert any(
+        e.topic == "agent.died" and e.payload.agent_id == aid
+        for e in died
+    )
+
+
+def test_watch_empty_topics_receives_all(client):
+    received: list[WatchEvent] = []
+
+    with client.watch([], received.append):
+        with client.register("sdk-watch-all", "All topics test", "1.0.0"):
+            time.sleep(0.3)
+
+    topics = {e.topic for e in received}
+    assert "agent.registered" in topics
+
+
+def test_watch_election_receives_leader_changed(client):
+    states = []
+
+    with client.register("sdk-we-orch1", "Orchestrator 1", "1.0.0") as orch1:
+        with client.register("sdk-we-orch2", "Orchestrator 2", "1.0.0") as orch2:
+            with client.watch_election("sdk-watch-election-group", states.append):
+                client.campaign("sdk-watch-election-group", orch1.agent_id)
+                client.campaign("sdk-watch-election-group", orch2.agent_id)
+
+                # resign the leader to trigger a leader.changed event
+                initial = client.campaign("sdk-watch-election-group", orch1.agent_id)
+                client.resign("sdk-watch-election-group", initial.leader_agent_id)
+                time.sleep(0.3)
+
+    assert len(states) >= 1
+    assert all(s.group == "sdk-watch-election-group" for s in states)
+
+
+def test_watch_subscription_cancel(client):
+    received: list[WatchEvent] = []
+    sub = client.watch(["agent."], received.append)
+    sub.cancel()
+
+    count_before = len(received)
+    with client.register("sdk-after-cancel", "Post-cancel agent", "1.0.0"):
+        time.sleep(0.2)
+
+    assert len(received) == count_before

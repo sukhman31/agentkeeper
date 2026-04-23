@@ -63,3 +63,11 @@ class Policy:
 class CheckResult:
     allowed: bool
     reason: str
+
+
+@dataclass
+class WatchEvent:
+    topic: str
+    sequence: int
+    timestamp: datetime
+    payload: "AgentInfo | Lease | ElectionState | None"

@@ -112,8 +112,8 @@ From the `daemon/` directory:
 
 Or from the repo root:
 
-```e
-./damon/agentkeeper.exe
+```
+./daemon/agentkeeper.exe
 ```
 
 You should see:
@@ -123,6 +123,56 @@ You should see:
 ```
 
 The daemon blocks until you hit `Ctrl+C`, which drains in-flight RPCs and shuts down cleanly.
+
+### Flags
+
+| Flag | Default | Description |
+|---|---|---|
+| `--addr` | `0.0.0.0:7070` | gRPC listen address |
+| `--metrics-addr` | `0.0.0.0:9090` | HTTP address for `/healthz`, `/metrics`, and the dashboard |
+| `--data-dir` | *(empty)* | Directory for JSON persistence. Omit for in-memory only. |
+
+### Dashboard and metrics
+
+With the daemon running, open **http://localhost:9090** in your browser for a live dashboard (auto-refreshes every 5 seconds).
+
+| Endpoint | What it returns |
+|---|---|
+| `GET /` | Browser dashboard — agents alive, leases active |
+| `GET /healthz` | `ok` with HTTP 200 — use for K8s liveness probes |
+| `GET /metrics` | Prometheus text format — scrape with any Prometheus server |
+
+To scrape metrics manually:
+
+```
+curl http://localhost:9090/metrics
+```
+
+To use with Prometheus, add a scrape job to your `prometheus.yml`:
+
+```yaml
+scrape_configs:
+  - job_name: agentkeeper
+    static_configs:
+      - targets: ["localhost:9090"]
+```
+
+### Persistence
+
+To keep policies and agent history across restarts, pass `--data-dir`:
+
+```
+./agentkeeper --data-dir ./data
+```
+
+Two files are written to that directory:
+
+| File | Contents |
+|---|---|
+| `agents.json` | Agent cards for all alive agents |
+| `policies.json` | All ABAC policies |
+
+On restart, policies are restored as-is and agent cards come back as `DEAD` (available via `GetAgent` for audit).
 
 ## Verifying the daemon with grpcurl
 

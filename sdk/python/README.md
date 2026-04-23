@@ -122,6 +122,26 @@ Binary resolution order for embedded mode:
 3. `agentkeeper` on `PATH`
 4. `./daemon/agentkeeper` relative to the project root (dev layout)
 
+## Dashboard and metrics
+
+The daemon exposes an HTTP server on port `9090` (configurable with `--metrics-addr`):
+
+| Endpoint | What it returns |
+|---|---|
+| `http://localhost:9090/` | Live dashboard — agents alive, leases active. Auto-refreshes every 5 seconds. |
+| `http://localhost:9090/healthz` | `ok` with HTTP 200 — for K8s liveness probes and load balancers. |
+| `http://localhost:9090/metrics` | Prometheus text format. |
+
+Open **http://localhost:9090** in your browser while the daemon is running to see the dashboard.
+
+Prometheus metrics exposed:
+
+| Metric | Type | Description |
+|---|---|---|
+| `agentkeeper_agents_alive` | Gauge | Agents currently ALIVE or UNREACHABLE |
+| `agentkeeper_leases_active` | Gauge | Leases currently held |
+| `agentkeeper_rpc_total{method="..."}` | Counter | gRPC calls served per method |
+
 ## Agent Registry
 
 ### Register an agent

@@ -490,6 +490,38 @@ assert_contains "DeletePolicy: NOT_FOUND for missing id" "NotFound" "$out"
 
 echo ""
 
+# ── Phase 11: Observability ───────────────────────────────────────────────────
+
+echo "Phase 11 — Observability"
+
+out=$(curl -s -o /dev/null -w "%{http_code}" http://localhost:9090/healthz)
+if [[ "$out" == "200" ]]; then
+  ok "/healthz returns 200"
+else
+  fail "/healthz returns 200" "got HTTP $out"
+fi
+
+out=$(curl -s http://localhost:9090/healthz)
+assert_contains "/healthz body is 'ok'" "ok" "$out"
+
+out=$(curl -s http://localhost:9090/metrics)
+assert_contains "/metrics: agents gauge present"  "agentkeeper_agents_alive"  "$out"
+assert_contains "/metrics: leases gauge present"  "agentkeeper_leases_active" "$out"
+assert_contains "/metrics: rpc counter present"   "agentkeeper_rpc_total"     "$out"
+
+out=$(curl -s -o /dev/null -w "%{http_code}" http://localhost:9090/)
+if [[ "$out" == "200" ]]; then
+  ok "dashboard returns 200"
+else
+  fail "dashboard returns 200" "got HTTP $out"
+fi
+
+out=$(curl -s http://localhost:9090/)
+assert_contains "dashboard: contains agents alive" "Agents alive" "$out"
+assert_contains "dashboard: contains leases active" "Leases active" "$out"
+
+echo ""
+
 # ── Summary ───────────────────────────────────────────────────────────────────
 
 echo "Results: $PASS passed, $FAIL failed"

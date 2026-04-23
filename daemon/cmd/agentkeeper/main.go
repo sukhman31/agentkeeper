@@ -9,6 +9,7 @@ import (
 
 	"github.com/agentkeeper/daemon/internal/capability"
 	"github.com/agentkeeper/daemon/internal/election"
+	"github.com/agentkeeper/daemon/internal/entitle"
 	"github.com/agentkeeper/daemon/internal/eventbus"
 	"github.com/agentkeeper/daemon/internal/lease"
 	"github.com/agentkeeper/daemon/internal/registry"
@@ -29,11 +30,13 @@ func main() {
 	reg := registry.New(ctx, st, bus, idx)
 	lm := lease.New(ctx, st, bus)
 	el := election.New(ctx, bus)
+	ent := entitle.New()
 
 	srv := server.New(st, bus, server.Handlers{
-		Registry: registry.NewHandler(reg, bus),
-		Lease:    lease.NewHandler(lm),
-		Election: election.NewHandler(el, bus),
+		Registry:     registry.NewHandler(reg, bus),
+		Lease:        lease.NewHandler(lm),
+		Election:     election.NewHandler(el, bus),
+		Entitlements: entitle.NewHandler(ent),
 	})
 
 	if err := srv.Serve(ctx, "0.0.0.0:7070"); err != nil {

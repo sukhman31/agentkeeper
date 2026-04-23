@@ -368,6 +368,128 @@ assert_contains "No-query find: sql-agent present" "sql-agent" "$out"
 
 echo ""
 
+# ── Phase 8: entitlements ─────────────────────────────────────────────────────
+
+echo "Phase 8 — Entitlements"
+
+# SetPolicy — allow orchestrator to call any tool
+out=$(grpc -d '{
+  "policy": {
+    "id": "allow-orch-tools",
+    "subject": "agent:orchestrator",
+    "action": "call",
+    "resource": "tool:*",
+    "effect": "POLICY_EFFECT_ALLOW"
+  }
+}' agentkeeper.v1.EntitlementsService/SetPolicy)
+print_response "SetPolicy (allow orchestrator → tool:*)" "$out"
+assert_contains "SetPolicy: echoes policy id" "allow-orch-tools" "$out"
+
+# SetPolicy — deny scraper from calling write tools
+out=$(grpc -d '{
+  "policy": {
+    "id": "deny-scraper-write",
+    "subject": "agent:scraper",
+    "action": "call",
+    "resource": "tool:write_file",
+    "effect": "POLICY_EFFECT_DENY"
+  }
+}' agentkeeper.v1.EntitlementsService/SetPolicy)
+print_response "SetPolicy (deny scraper → tool:write_file)" "$out"
+assert_contains "SetPolicy: deny policy created" "deny-scraper-write" "$out"
+
+# CheckPolicy — orchestrator calling a tool → allowed
+out=$(grpc -d '{
+  "subject": "agent:orchestrator",
+  "action": "call",
+  "resource": "tool:web_search"
+}' agentkeeper.v1.EntitlementsService/CheckPolicy)
+print_response "CheckPolicy (orchestrator → tool:web_search)" "$out"
+assert_contains "CheckPolicy: orchestrator allowed for tool:web_search" '"allowed": true' "$out"
+
+# CheckPolicy — scraper calling write_file → denied (explicit deny rule)
+out=$(grpc -d '{
+  "subject": "agent:scraper",
+  "action": "call",
+  "resource": "tool:write_file"
+}' agentkeeper.v1.EntitlementsService/CheckPolicy)
+print_response "CheckPolicy (scraper → tool:write_file)" "$out"
+assert_not_contains "CheckPolicy: scraper denied for tool:write_file" '"allowed": true' "$out"
+assert_contains     "CheckPolicy: reason mentions deny policy" "deny-scraper-write" "$out"
+
+# CheckPolicy — unknown agent with no policy → default deny
+out=$(grpc -d '{
+  "subject": "agent:unknown",
+  "action": "call",
+  "resource": "tool:anything"
+}' agentkeeper.v1.EntitlementsService/CheckPolicy)
+print_response "CheckPolicy (unknown agent → default deny)" "$out"
+assert_not_contains "CheckPolicy: unknown agent denied by default" '"allowed": true' "$out"
+assert_contains     "CheckPolicy: reason mentions no matching policy" "no matching" "$out"
+
+# DENY overrides ALLOW — add an allow for scraper on all tools, deny on write_file still wins
+out=$(grpc -d '{
+  "policy": {
+    "id": "allow-scraper-tools",
+    "subject": "agent:scraper",
+    "action": "call",
+    "resource": "tool:*",
+    "effect": "POLICY_EFFECT_ALLOW"
+  }
+}' agentkeeper.v1.EntitlementsService/SetPolicy)
+print_response "SetPolicy (allow scraper → tool:*)" "$out"
+
+out=$(grpc -d '{
+  "subject": "agent:scraper",
+  "action": "call",
+  "resource": "tool:write_file"
+}' agentkeeper.v1.EntitlementsService/CheckPolicy)
+print_response "CheckPolicy (scraper → write_file with both allow:* and deny)" "$out"
+assert_not_contains "CheckPolicy: deny overrides allow for write_file" '"allowed": true' "$out"
+
+# Scraper can call other tools (allow:* applies, no deny)
+out=$(grpc -d '{
+  "subject": "agent:scraper",
+  "action": "call",
+  "resource": "tool:web_search"
+}' agentkeeper.v1.EntitlementsService/CheckPolicy)
+print_response "CheckPolicy (scraper → tool:web_search)" "$out"
+assert_contains "CheckPolicy: scraper allowed for tool:web_search" '"allowed": true' "$out"
+
+# ListPolicies — all policies
+out=$(grpc -d '{}' agentkeeper.v1.EntitlementsService/ListPolicies)
+print_response "ListPolicies (all)" "$out"
+assert_contains "ListPolicies: contains allow-orch-tools"    "allow-orch-tools"    "$out"
+assert_contains "ListPolicies: contains deny-scraper-write"  "deny-scraper-write"  "$out"
+assert_contains "ListPolicies: contains allow-scraper-tools" "allow-scraper-tools" "$out"
+
+# ListPolicies — subject prefix filter
+out=$(grpc -d '{"subject_prefix": "agent:scraper"}' agentkeeper.v1.EntitlementsService/ListPolicies)
+print_response "ListPolicies (subject_prefix=agent:scraper)" "$out"
+assert_contains     "ListPolicies: scraper policies present"      "agent:scraper"     "$out"
+assert_not_contains "ListPolicies: orchestrator policy excluded"  "agent:orchestrator" "$out"
+
+# DeletePolicy
+out=$(grpc -d '{"id": "allow-scraper-tools"}' agentkeeper.v1.EntitlementsService/DeletePolicy)
+print_response "DeletePolicy (allow-scraper-tools)" "$out"
+assert_not_contains "DeletePolicy: no error" "Code:" "$out"
+
+# After delete, scraper loses the allow:* → write_file is still denied, web_search now default-denied
+out=$(grpc -d '{
+  "subject": "agent:scraper",
+  "action": "call",
+  "resource": "tool:web_search"
+}' agentkeeper.v1.EntitlementsService/CheckPolicy)
+print_response "CheckPolicy (scraper → web_search after delete)" "$out"
+assert_not_contains "CheckPolicy: scraper default-denied after allow policy deleted" '"allowed": true' "$out"
+
+# DeletePolicy — non-existent id returns NOT_FOUND
+out=$(grpc -d '{"id": "does-not-exist"}' agentkeeper.v1.EntitlementsService/DeletePolicy)
+print_response "DeletePolicy (non-existent)" "$out"
+assert_contains "DeletePolicy: NOT_FOUND for missing id" "NotFound" "$out"
+
+echo ""
+
 # ── Summary ───────────────────────────────────────────────────────────────────
 
 echo "Results: $PASS passed, $FAIL failed"

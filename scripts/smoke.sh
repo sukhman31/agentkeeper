@@ -206,70 +206,6 @@ assert_contains "AcquireLease: acquired after release" '"acquired": true' "$out"
 
 echo ""
 
-# ── Phase 7: capability index ─────────────────────────────────────────────────
-
-echo "Phase 7 — Capability Index"
-
-# Register two agents with clearly different descriptions and tools
-out=$(grpc -d '{
-  "card": {
-    "name": "web-agent",
-    "description": "Browses the web fetches URLs scrapes HTML pages",
-    "version": "1.0.0",
-    "tools": ["browser", "http_client"]
-  },
-  "ttl_seconds": 30
-}' agentkeeper.v1.RegistryService/Register)
-WEB_AGENT=$(echo "$out" | grep -o '"agentId": *"[^"]*"' | grep -o '"[^"]*"$' | tr -d '"')
-
-out=$(grpc -d '{
-  "card": {
-    "name": "sql-agent",
-    "description": "Runs SQL queries reads database tables executes reports",
-    "version": "1.0.0",
-    "tools": ["sql_runner", "db_connector"]
-  },
-  "ttl_seconds": 30
-}' agentkeeper.v1.RegistryService/Register)
-SQL_AGENT=$(echo "$out" | grep -o '"agentId": *"[^"]*"' | grep -o '"[^"]*"$' | tr -d '"')
-
-# Query matching the web agent — it should appear first
-out=$(grpc -d '{"query": "browse web pages fetch URLs", "limit": 10}' \
-  agentkeeper.v1.RegistryService/Find)
-print_response "Find (query: browse web)" "$out"
-FIRST=$(echo "$out" | grep -o '"name": *"[^"]*"' | head -1 | grep -o '"[^"]*"$' | tr -d '"')
-if [[ "$FIRST" == "web-agent" ]]; then
-  ok "Semantic search: web query returns web-agent first"
-else
-  fail "Semantic search: web query returns web-agent first" "got first: $FIRST"
-fi
-
-# Query matching the sql agent — it should appear first
-out=$(grpc -d '{"query": "run SQL queries against database", "limit": 10}' \
-  agentkeeper.v1.RegistryService/Find)
-print_response "Find (query: SQL database)" "$out"
-FIRST=$(echo "$out" | grep -o '"name": *"[^"]*"' | head -1 | grep -o '"[^"]*"$' | tr -d '"')
-if [[ "$FIRST" == "sql-agent" ]]; then
-  ok "Semantic search: SQL query returns sql-agent first"
-else
-  fail "Semantic search: SQL query returns sql-agent first" "got first: $FIRST"
-fi
-
-# Tools hard-filter still applies even with a query — sql query + browser tool = no results
-out=$(grpc -d '{"query": "run SQL queries", "tools": ["browser"], "limit": 10}' \
-  agentkeeper.v1.RegistryService/Find)
-print_response "Find (query: SQL, tools=[browser])" "$out"
-assert_not_contains "Tools filter applies with query: sql-agent excluded" "sql-agent" "$out"
-assert_contains     "Tools filter applies with query: web-agent included"  "web-agent"  "$out"
-
-# No query — both agents returned (unranked)
-out=$(grpc -d '{}' agentkeeper.v1.RegistryService/Find)
-print_response "Find (no query, no filter)" "$out"
-assert_contains "No-query find: web-agent present" "web-agent" "$out"
-assert_contains "No-query find: sql-agent present" "sql-agent" "$out"
-
-echo ""
-
 # ── Phase 6: leader election ──────────────────────────────────────────────────
 
 echo "Phase 6 — Leader Election"
@@ -365,6 +301,70 @@ if [[ "$FINAL_LEADER" == "$ORCH_3" ]]; then
 else
   fail "Agent death: re-election fires and remaining candidate becomes leader" "got: $FINAL_LEADER, expected: $ORCH_3"
 fi
+
+echo ""
+
+# ── Phase 7: capability index ─────────────────────────────────────────────────
+
+echo "Phase 7 — Capability Index"
+
+# Register two agents with clearly different descriptions and tools
+out=$(grpc -d '{
+  "card": {
+    "name": "web-agent",
+    "description": "Browses the web fetches URLs scrapes HTML pages",
+    "version": "1.0.0",
+    "tools": ["browser", "http_client"]
+  },
+  "ttl_seconds": 30
+}' agentkeeper.v1.RegistryService/Register)
+WEB_AGENT=$(echo "$out" | grep -o '"agentId": *"[^"]*"' | grep -o '"[^"]*"$' | tr -d '"')
+
+out=$(grpc -d '{
+  "card": {
+    "name": "sql-agent",
+    "description": "Runs SQL queries reads database tables executes reports",
+    "version": "1.0.0",
+    "tools": ["sql_runner", "db_connector"]
+  },
+  "ttl_seconds": 30
+}' agentkeeper.v1.RegistryService/Register)
+SQL_AGENT=$(echo "$out" | grep -o '"agentId": *"[^"]*"' | grep -o '"[^"]*"$' | tr -d '"')
+
+# Query matching the web agent — it should appear first
+out=$(grpc -d '{"query": "browse web pages fetch URLs", "limit": 10}' \
+  agentkeeper.v1.RegistryService/Find)
+print_response "Find (query: browse web)" "$out"
+FIRST=$(echo "$out" | grep -o '"name": *"[^"]*"' | head -1 | grep -o '"[^"]*"$' | tr -d '"')
+if [[ "$FIRST" == "web-agent" ]]; then
+  ok "Semantic search: web query returns web-agent first"
+else
+  fail "Semantic search: web query returns web-agent first" "got first: $FIRST"
+fi
+
+# Query matching the sql agent — it should appear first
+out=$(grpc -d '{"query": "run SQL queries against database", "limit": 10}' \
+  agentkeeper.v1.RegistryService/Find)
+print_response "Find (query: SQL database)" "$out"
+FIRST=$(echo "$out" | grep -o '"name": *"[^"]*"' | head -1 | grep -o '"[^"]*"$' | tr -d '"')
+if [[ "$FIRST" == "sql-agent" ]]; then
+  ok "Semantic search: SQL query returns sql-agent first"
+else
+  fail "Semantic search: SQL query returns sql-agent first" "got first: $FIRST"
+fi
+
+# Tools hard-filter still applies even with a query — sql query + browser tool = no results
+out=$(grpc -d '{"query": "run SQL queries", "tools": ["browser"], "limit": 10}' \
+  agentkeeper.v1.RegistryService/Find)
+print_response "Find (query: SQL, tools=[browser])" "$out"
+assert_not_contains "Tools filter applies with query: sql-agent excluded" "sql-agent" "$out"
+assert_contains     "Tools filter applies with query: web-agent included"  "web-agent"  "$out"
+
+# No query — both agents returned (unranked)
+out=$(grpc -d '{}' agentkeeper.v1.RegistryService/Find)
+print_response "Find (no query, no filter)" "$out"
+assert_contains "No-query find: web-agent present" "web-agent" "$out"
+assert_contains "No-query find: sql-agent present" "sql-agent" "$out"
 
 echo ""
 

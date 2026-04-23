@@ -210,8 +210,8 @@ Cluster mode is Phase 11. Embedded and sidecar are Phase 11 as well. Phases 2–
 | 3 | Event Bus | Complete |
 | 4 | Agent Registry | Complete |
 | 5 | Lease Manager | Complete |
-| 6 | Leader Election | Pending |
-| 7 | Capability Index | Pending |
+| 6 | Leader Election | Complete |
+| 7 | Capability Index | Complete |
 | 8 | Entitlements | Pending |
 | 9 | Python SDK | Pending |
 | 10 | Deployment modes | Pending |

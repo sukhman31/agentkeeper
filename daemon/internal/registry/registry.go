@@ -6,10 +6,12 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"fmt"
+	"strings"
 	"sync"
 	"time"
 
 	pb "github.com/agentkeeper/daemon/gen/agentkeeper/v1"
+	"github.com/agentkeeper/daemon/internal/capability"
 	"github.com/agentkeeper/daemon/internal/eventbus"
 	"github.com/agentkeeper/daemon/internal/store"
 	"google.golang.org/protobuf/proto"
@@ -57,6 +59,7 @@ type expiredEntry struct {
 type Registry struct {
 	st  store.Store
 	bus *eventbus.Bus
+	idx *capability.Index
 
 	mu        sync.Mutex
 	agentIDs  map[string]struct{}      // set of all currently registered agent IDs
@@ -66,10 +69,11 @@ type Registry struct {
 }
 
 // New creates a Registry and starts the background sweep goroutine.
-func New(ctx context.Context, st store.Store, bus *eventbus.Bus) *Registry {
+func New(ctx context.Context, st store.Store, bus *eventbus.Bus, idx *capability.Index) *Registry {
 	r := &Registry{
 		st:        st,
 		bus:       bus,
+		idx:       idx,
 		agentIDs:  make(map[string]struct{}),
 		ttls:      make(map[string]time.Duration),
 		deadlines: make(map[string]time.Time),
@@ -98,6 +102,8 @@ func (r *Registry) Register(ctx context.Context, card *pb.AgentCard, ttl time.Du
 	if err := r.saveAgent(ctx, info); err != nil {
 		return "", err
 	}
+
+	r.idx.Add(id, embeddingText(card))
 
 	deadline := now.Add(ttl)
 	r.mu.Lock()
@@ -156,6 +162,8 @@ func (r *Registry) Deregister(ctx context.Context, agentID string) error {
 		return err
 	}
 
+	r.idx.Remove(agentID)
+
 	r.mu.Lock()
 	delete(r.agentIDs, agentID)
 	delete(r.ttls, agentID)
@@ -171,9 +179,9 @@ func (r *Registry) GetAgent(ctx context.Context, agentID string) (*pb.AgentInfo,
 	return r.loadAgent(ctx, agentID)
 }
 
-// Find returns ALIVE agents filtered by tools. Semantic ranking is a stub —
-// Phase 7 replaces this body with ANN search over the Capability Index.
-func (r *Registry) Find(ctx context.Context, _ string, tools []string, limit int) ([]*pb.AgentInfo, error) {
+// Find returns ALIVE agents filtered by tools and ranked by semantic similarity
+// to query. If query is empty, order is unspecified. Results are capped at limit.
+func (r *Registry) Find(ctx context.Context, query string, tools []string, limit int) ([]*pb.AgentInfo, error) {
 	if limit <= 0 {
 		limit = 10
 	}
@@ -185,11 +193,10 @@ func (r *Registry) Find(ctx context.Context, _ string, tools []string, limit int
 	}
 	r.mu.Unlock()
 
-	var results []*pb.AgentInfo
+	// Load all ALIVE agents that pass the tools hard-filter.
+	infoByID := make(map[string]*pb.AgentInfo, len(ids))
+	var candidates []string
 	for _, id := range ids {
-		if len(results) >= limit {
-			break
-		}
 		info, err := r.loadAgent(ctx, id)
 		if err != nil || info.Status != pb.AgentStatus_AGENT_STATUS_ALIVE {
 			continue
@@ -197,7 +204,30 @@ func (r *Registry) Find(ctx context.Context, _ string, tools []string, limit int
 		if !hasAllTools(info.Card, tools) {
 			continue
 		}
-		results = append(results, info)
+		infoByID[id] = info
+		candidates = append(candidates, id)
+	}
+
+	// If a query was provided, rank candidates by semantic similarity.
+	if query != "" {
+		ranked := r.idx.Rank(query, candidates)
+		results := make([]*pb.AgentInfo, 0, limit)
+		for _, sa := range ranked {
+			if len(results) >= limit {
+				break
+			}
+			results = append(results, infoByID[sa.AgentID])
+		}
+		return results, nil
+	}
+
+	// No query — return unranked up to limit.
+	results := make([]*pb.AgentInfo, 0, limit)
+	for _, id := range candidates {
+		if len(results) >= limit {
+			break
+		}
+		results = append(results, infoByID[id])
 	}
 	return results, nil
 }
@@ -276,6 +306,7 @@ func (r *Registry) checkExpired(ctx context.Context) {
 			info.Status = pb.AgentStatus_AGENT_STATUS_DEAD
 			r.saveAgent(ctx, info)                        //nolint:errcheck
 			r.bus.Publish(ctx, "agent.died", info)        //nolint:errcheck
+			r.idx.Remove(e.id)
 
 			r.mu.Lock()
 			delete(r.agentIDs, e.id)
@@ -321,6 +352,13 @@ func hasAllTools(card *pb.AgentCard, required []string) bool {
 		}
 	}
 	return true
+}
+
+// embeddingText concatenates the description and tool names into a single
+// string for indexing. This gives the embedder signal on both semantic intent
+// (description) and hard capabilities (tools).
+func embeddingText(card *pb.AgentCard) string {
+	return card.Description + " " + strings.Join(card.Tools, " ")
 }
 
 func newID() string {

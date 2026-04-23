@@ -7,6 +7,7 @@ import (
 	"os/signal"
 	"syscall"
 
+	"github.com/agentkeeper/daemon/internal/capability"
 	"github.com/agentkeeper/daemon/internal/election"
 	"github.com/agentkeeper/daemon/internal/eventbus"
 	"github.com/agentkeeper/daemon/internal/lease"
@@ -24,7 +25,8 @@ func main() {
 
 	st := store.NewMemStore(ctx)
 	bus := eventbus.New()
-	reg := registry.New(ctx, st, bus)
+	idx := capability.NewIndex(capability.BagOfWords{})
+	reg := registry.New(ctx, st, bus, idx)
 	lm := lease.New(ctx, st, bus)
 	el := election.New(ctx, bus)
 

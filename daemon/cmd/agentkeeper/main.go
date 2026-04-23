@@ -8,6 +8,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"syscall"
+	"time"
 
 	"github.com/agentkeeper/daemon/internal/capability"
 	"github.com/agentkeeper/daemon/internal/election"
@@ -53,7 +54,31 @@ func main() {
 	}
 
 	go func() {
-		if err := observe.Serve(ctx, *metricsAddr, reg.AliveCount, lm.ActiveCount); err != nil {
+		err := observe.Serve(ctx, *metricsAddr,
+			reg.AliveCount,
+			lm.ActiveCount,
+			func() []observe.AgentRow {
+				agents := reg.LiveAgents(ctx)
+				rows := make([]observe.AgentRow, len(agents))
+				for i, a := range agents {
+					rows[i] = observe.AgentRow{ID: a.ID, Name: a.Name, Status: a.Status}
+				}
+				return rows
+			},
+			func() []observe.LeaseRow {
+				leases := lm.ActiveLeases()
+				rows := make([]observe.LeaseRow, len(leases))
+				for i, l := range leases {
+					rows[i] = observe.LeaseRow{
+						TaskID:    l.TaskID,
+						AgentID:   l.HolderAgentID,
+						ExpiresIn: observe.FmtDuration(time.Until(l.ExpiresAt)),
+					}
+				}
+				return rows
+			},
+		)
+		if err != nil {
 			log.Printf("metrics server: %v", err)
 		}
 	}()

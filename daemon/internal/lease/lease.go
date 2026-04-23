@@ -42,6 +42,36 @@ func (m *Manager) ActiveCount() int {
 	return len(m.leaseExpiry)
 }
 
+// LeaseSummary is a lightweight snapshot used by the dashboard.
+type LeaseSummary struct {
+	TaskID        string
+	HolderAgentID string
+	ExpiresAt     time.Time
+}
+
+// ActiveLeases returns a snapshot of all currently held leases.
+func (m *Manager) ActiveLeases() []LeaseSummary {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	taskToAgent := make(map[string]string, len(m.leaseExpiry))
+	for agentID, tasks := range m.agentLeases {
+		for taskID := range tasks {
+			taskToAgent[taskID] = agentID
+		}
+	}
+
+	out := make([]LeaseSummary, 0, len(m.leaseExpiry))
+	for taskID, expiry := range m.leaseExpiry {
+		out = append(out, LeaseSummary{
+			TaskID:        taskID,
+			HolderAgentID: taskToAgent[taskID],
+			ExpiresAt:     expiry,
+		})
+	}
+	return out
+}
+
 // New creates a Manager and starts two background goroutines:
 // one that sweeps expired leases and one that listens for agent.died events.
 func New(ctx context.Context, st store.Store, bus *eventbus.Bus) *Manager {

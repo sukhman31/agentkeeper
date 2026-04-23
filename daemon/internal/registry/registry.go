@@ -109,6 +109,37 @@ func (r *Registry) AliveCount() int {
 	return len(r.agentIDs)
 }
 
+// AgentSummary is a lightweight snapshot used by the dashboard.
+type AgentSummary struct {
+	ID     string
+	Name   string
+	Status string
+}
+
+// LiveAgents returns a snapshot of all currently tracked agents.
+func (r *Registry) LiveAgents(ctx context.Context) []AgentSummary {
+	r.mu.Lock()
+	ids := make([]string, 0, len(r.agentIDs))
+	for id := range r.agentIDs {
+		ids = append(ids, id)
+	}
+	r.mu.Unlock()
+
+	out := make([]AgentSummary, 0, len(ids))
+	for _, id := range ids {
+		info, err := r.loadAgent(ctx, id)
+		if err != nil {
+			continue
+		}
+		status := "ALIVE"
+		if info.Status == pb.AgentStatus_AGENT_STATUS_UNREACHABLE {
+			status = "UNREACHABLE"
+		}
+		out = append(out, AgentSummary{ID: id, Name: info.Card.GetName(), Status: status})
+	}
+	return out
+}
+
 // WithPersistence attaches a JSON file for agent persistence and restores any
 // previously saved agents as DEAD (for audit continuity). Call once before use.
 func (r *Registry) WithPersistence(ctx context.Context, filePath string) error {

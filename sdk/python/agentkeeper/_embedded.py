@@ -74,9 +74,15 @@ class EmbeddedDaemon:
     Not instantiated directly — use AgentKeeperClient.embedded().
     """
 
-    def __init__(self, binary: str | None = None, port: int | None = None) -> None:
+    def __init__(
+        self,
+        binary: str | None = None,
+        port: int | None = None,
+        data_dir: str | None = None,
+    ) -> None:
         self._binary = _find_binary(binary)
         self._port = port or _free_port()
+        self._data_dir = data_dir
         self._process: subprocess.Popen | None = None
 
     @property
@@ -84,8 +90,11 @@ class EmbeddedDaemon:
         return self._port
 
     def start(self) -> None:
+        cmd = [self._binary, f"--addr=0.0.0.0:{self._port}"]
+        if self._data_dir:
+            cmd.append(f"--data-dir={self._data_dir}")
         self._process = subprocess.Popen(
-            [self._binary, f"--addr=0.0.0.0:{self._port}"],
+            cmd,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
         )

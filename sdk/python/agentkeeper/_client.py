@@ -182,6 +182,7 @@ class AgentKeeperClient:
         cls,
         binary: Optional[str] = None,
         port: Optional[int] = None,
+        data_dir: Optional[str] = None,
     ) -> "AgentKeeperClient":
         """Start a daemon subprocess and return a client connected to it.
 
@@ -193,12 +194,15 @@ class AgentKeeperClient:
                 with client.register("my-agent", ...) as agent:
                     ...
 
-        binary: explicit path to the agentkeeper binary. If omitted, the SDK
-                searches AGENTKEEPER_BIN, PATH, then ./daemon/agentkeeper.
-        port:   port for the daemon to listen on. A free port is chosen
-                automatically if omitted.
+        binary:   explicit path to the agentkeeper binary. If omitted, the SDK
+                  searches AGENTKEEPER_BIN, PATH, then ./daemon/agentkeeper.
+        port:     port for the daemon to listen on. A free port is chosen
+                  automatically if omitted.
+        data_dir: directory for JSON persistence files. When set, policies and
+                  agent registrations survive daemon restarts. When omitted,
+                  state is in-memory only (default — good for tests).
         """
-        daemon = EmbeddedDaemon(binary=binary, port=port)
+        daemon = EmbeddedDaemon(binary=binary, port=port, data_dir=data_dir)
         daemon.start()
         client = cls(host="127.0.0.1", port=daemon.port)
         client._daemon = daemon

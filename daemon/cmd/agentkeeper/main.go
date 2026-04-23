@@ -6,6 +6,7 @@ import (
 	"log"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"syscall"
 
 	"github.com/agentkeeper/daemon/internal/capability"
@@ -19,7 +20,8 @@ import (
 )
 
 func main() {
-	addr := flag.String("addr", "0.0.0.0:7070", "gRPC listen address")
+	addr    := flag.String("addr", "0.0.0.0:7070", "gRPC listen address")
+	dataDir := flag.String("data-dir", "", "directory for JSON persistence files (empty = no persistence)")
 	flag.Parse()
 
 	log.SetOutput(os.Stderr)
@@ -28,13 +30,25 @@ func main() {
 	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer cancel()
 
-	st := store.NewMemStore(ctx)
+	st  := store.NewMemStore(ctx)
 	bus := eventbus.New()
 	idx := capability.NewIndex(capability.BagOfWords{})
 	reg := registry.New(ctx, st, bus, idx)
-	lm := lease.New(ctx, st, bus)
-	el := election.New(ctx, bus)
+	lm  := lease.New(ctx, st, bus)
+	el  := election.New(ctx, bus)
 	ent := entitle.New()
+
+	if *dataDir != "" {
+		if err := os.MkdirAll(*dataDir, 0o755); err != nil {
+			log.Fatalf("create data dir: %v", err)
+		}
+		if err := ent.WithPersistence(filepath.Join(*dataDir, "policies.json")); err != nil {
+			log.Fatalf("entitle persistence: %v", err)
+		}
+		if err := reg.WithPersistence(ctx, filepath.Join(*dataDir, "agents.json")); err != nil {
+			log.Fatalf("registry persistence: %v", err)
+		}
+	}
 
 	srv := server.New(st, bus, server.Handlers{
 		Registry:     registry.NewHandler(reg, bus),

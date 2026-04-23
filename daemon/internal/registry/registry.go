@@ -13,10 +13,28 @@ import (
 	pb "github.com/agentkeeper/daemon/gen/agentkeeper/v1"
 	"github.com/agentkeeper/daemon/internal/capability"
 	"github.com/agentkeeper/daemon/internal/eventbus"
+	"github.com/agentkeeper/daemon/internal/persist"
 	"github.com/agentkeeper/daemon/internal/store"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/timestamppb"
 )
+
+// agentRecord is the JSON-serialisable form of an agent registration.
+type agentRecord struct {
+	AgentID      string            `json:"agent_id"`
+	Name         string            `json:"name"`
+	Description  string            `json:"description"`
+	Version      string            `json:"version"`
+	Capabilities []capRecord       `json:"capabilities,omitempty"`
+	Tools        []string          `json:"tools,omitempty"`
+	Metadata     map[string]string `json:"metadata,omitempty"`
+	RegisteredAt int64             `json:"registered_at"` // unix nano
+}
+
+type capRecord struct {
+	Name        string `json:"name"`
+	Description string `json:"description"`
+}
 
 const (
 	agentKeyPrefix  = "agent:"
@@ -57,9 +75,10 @@ type expiredEntry struct {
 // Registry manages the full agent lifecycle: registration, heartbeat
 // tracking, status transitions, and event publishing.
 type Registry struct {
-	st  store.Store
-	bus *eventbus.Bus
-	idx *capability.Index
+	st   store.Store
+	bus  *eventbus.Bus
+	idx  *capability.Index
+	file *persist.File[[]agentRecord]
 
 	mu        sync.Mutex
 	agentIDs  map[string]struct{}      // set of all currently registered agent IDs
@@ -81,6 +100,86 @@ func New(ctx context.Context, st store.Store, bus *eventbus.Bus, idx *capability
 	heap.Init(&r.hp)
 	go r.sweep(ctx)
 	return r
+}
+
+// WithPersistence attaches a JSON file for agent persistence and restores any
+// previously saved agents as DEAD (for audit continuity). Call once before use.
+func (r *Registry) WithPersistence(ctx context.Context, filePath string) error {
+	r.file = persist.NewFile[[]agentRecord](filePath)
+	records, err := r.file.Load()
+	if err != nil {
+		return fmt.Errorf("load agents: %w", err)
+	}
+	for _, rec := range records {
+		info := recordToProto(rec)
+		if err := r.saveAgent(ctx, info); err != nil {
+			return fmt.Errorf("restore agent %s: %w", rec.AgentID, err)
+		}
+	}
+	return nil
+}
+
+func (r *Registry) flushAgents() {
+	if r.file == nil {
+		return
+	}
+	r.mu.Lock()
+	ids := make([]string, 0, len(r.agentIDs))
+	for id := range r.agentIDs {
+		ids = append(ids, id)
+	}
+	r.mu.Unlock()
+
+	// We need to load each agent's card from the store to build the record.
+	// Use a background context since this is called outside request scope.
+	ctx := context.Background()
+	records := make([]agentRecord, 0, len(ids))
+	for _, id := range ids {
+		info, err := r.loadAgent(ctx, id)
+		if err != nil {
+			continue
+		}
+		records = append(records, protoToRecord(info))
+	}
+	r.file.Save(records) //nolint:errcheck
+}
+
+func protoToRecord(info *pb.AgentInfo) agentRecord {
+	rec := agentRecord{
+		AgentID:      info.AgentId,
+		Name:         info.Card.GetName(),
+		Description:  info.Card.GetDescription(),
+		Version:      info.Card.GetVersion(),
+		Tools:        info.Card.GetTools(),
+		Metadata:     info.Card.GetMetadata(),
+		RegisteredAt: info.RegisteredAt.AsTime().UnixNano(),
+	}
+	for _, c := range info.Card.GetCapabilities() {
+		rec.Capabilities = append(rec.Capabilities, capRecord{Name: c.Name, Description: c.Description})
+	}
+	return rec
+}
+
+func recordToProto(rec agentRecord) *pb.AgentInfo {
+	caps := make([]*pb.Capability, 0, len(rec.Capabilities))
+	for _, c := range rec.Capabilities {
+		caps = append(caps, &pb.Capability{Name: c.Name, Description: c.Description})
+	}
+	registeredAt := time.Unix(0, rec.RegisteredAt)
+	return &pb.AgentInfo{
+		AgentId: rec.AgentID,
+		Card: &pb.AgentCard{
+			Name:         rec.Name,
+			Description:  rec.Description,
+			Version:      rec.Version,
+			Capabilities: caps,
+			Tools:        rec.Tools,
+			Metadata:     rec.Metadata,
+		},
+		Status:          pb.AgentStatus_AGENT_STATUS_DEAD,
+		RegisteredAt:    timestamppb.New(registeredAt),
+		LastHeartbeatAt: timestamppb.New(registeredAt),
+	}
 }
 
 // Register stores a new agent and begins tracking its heartbeat deadline.
@@ -114,6 +213,7 @@ func (r *Registry) Register(ctx context.Context, card *pb.AgentCard, ttl time.Du
 	r.mu.Unlock()
 
 	r.bus.Publish(ctx, "agent.registered", info) //nolint:errcheck
+	r.flushAgents()
 	return id, nil
 }
 

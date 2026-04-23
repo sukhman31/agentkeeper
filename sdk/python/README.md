@@ -109,6 +109,11 @@ client = AgentKeeperClient.embedded(
     binary="/usr/local/bin/agentkeeper",
     port=9090,
 )
+
+# With persistence — policies and agent history survive restarts
+client = AgentKeeperClient.embedded(
+    data_dir="/var/lib/myapp/agentkeeper",
+)
 ```
 
 Binary resolution order for embedded mode:

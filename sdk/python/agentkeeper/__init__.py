@@ -1,2 +1,25 @@
-# Phase 9: AgentKeeper, AgentCard, and all public SDK types are exported here.
-# This file is intentionally empty until the SDK implementation lands.
+from agentkeeper._client import AgentHandle, AgentKeeperClient, LeaseHandle
+from agentkeeper._types import (
+    AgentCard,
+    AgentInfo,
+    AgentStatus,
+    CheckResult,
+    ElectionState,
+    Lease,
+    Policy,
+    PolicyEffect,
+)
+
+__all__ = [
+    "AgentKeeperClient",
+    "AgentHandle",
+    "LeaseHandle",
+    "AgentCard",
+    "AgentInfo",
+    "AgentStatus",
+    "Lease",
+    "ElectionState",
+    "Policy",
+    "PolicyEffect",
+    "CheckResult",
+]

@@ -1,0 +1,295 @@
+import threading
+import time
+from typing import Optional
+
+import grpc
+
+from agentkeeper.v1 import agentkeeper_pb2 as pb
+from agentkeeper.v1 import agentkeeper_pb2_grpc as stubs
+
+from agentkeeper._convert import (
+    agent_info_from_pb,
+    card_to_pb,
+    check_result_from_pb,
+    election_state_from_pb,
+    lease_from_pb,
+    policy_from_pb,
+    policy_to_pb,
+)
+from agentkeeper._types import (
+    AgentCard,
+    AgentInfo,
+    CheckResult,
+    ElectionState,
+    Lease,
+    Policy,
+    PolicyEffect,
+)
+
+
+class AgentHandle:
+    """Returned by AgentKeeperClient.register(). Manages heartbeat lifecycle.
+
+    Use as a context manager for automatic deregistration on exit::
+
+        with client.register("my-agent", ...) as agent:
+            print(agent.agent_id)
+    """
+
+    def __init__(
+        self,
+        agent_id: str,
+        ttl: int,
+        registry_stub: stubs.RegistryServiceStub,
+    ) -> None:
+        self._agent_id = agent_id
+        self._stub = registry_stub
+        self._stop = threading.Event()
+        self._thread = threading.Thread(
+            target=self._heartbeat_loop,
+            args=(ttl,),
+            daemon=True,
+            name=f"agentkeeper-heartbeat-{agent_id[:8]}",
+        )
+        self._thread.start()
+
+    @property
+    def agent_id(self) -> str:
+        return self._agent_id
+
+    def deregister(self) -> None:
+        self._stop.set()
+        self._stub.Deregister(pb.DeregisterRequest(agent_id=self._agent_id))
+
+    def __enter__(self) -> "AgentHandle":
+        return self
+
+    def __exit__(self, *_) -> None:
+        self.deregister()
+
+    def _heartbeat_loop(self, ttl: int) -> None:
+        interval = max(1, ttl // 2)
+        while not self._stop.wait(timeout=interval):
+            try:
+                self._stub.Heartbeat(pb.HeartbeatRequest(agent_id=self._agent_id))
+            except grpc.RpcError:
+                pass
+
+
+class LeaseHandle:
+    """Returned by AgentKeeperClient.acquire_lease() when acquired=True.
+
+    Use as a context manager for automatic release on exit::
+
+        lease = client.acquire_lease("task:123", agent_id)
+        if lease:
+            with lease:
+                do_work()
+    """
+
+    def __init__(self, lease: Lease, lease_stub: stubs.LeaseServiceStub) -> None:
+        self._lease = lease
+        self._stub = lease_stub
+
+    @property
+    def lease(self) -> Lease:
+        return self._lease
+
+    def renew(self, ttl: Optional[int] = None) -> Lease:
+        req = pb.RenewLeaseRequest(
+            task_id=self._lease.task_id,
+            agent_id=self._lease.holder_agent_id,
+            token=pb.FencingToken(value=self._lease.token),
+        )
+        if ttl is not None:
+            req.ttl_seconds = ttl
+        resp = self._stub.RenewLease(req)
+        self._lease = lease_from_pb(resp.lease)
+        return self._lease
+
+    def release(self) -> None:
+        self._stub.ReleaseLease(
+            pb.ReleaseLeaseRequest(
+                task_id=self._lease.task_id,
+                agent_id=self._lease.holder_agent_id,
+                token=pb.FencingToken(value=self._lease.token),
+            )
+        )
+
+    def __enter__(self) -> "LeaseHandle":
+        return self
+
+    def __exit__(self, *_) -> None:
+        self.release()
+
+
+class AgentKeeperClient:
+    """Client for the AgentKeeper daemon.
+
+    Connects to a running daemon over gRPC. All four services (Registry,
+    Lease, Election, Entitlements) are accessible through this single object.
+
+    Basic usage::
+
+        client = AgentKeeperClient(host="localhost", port=7070)
+
+        with client.register("scraper", "Fetches web pages", "1.0.0",
+                             tools=["browser"]) as agent:
+            lease = client.acquire_lease("task:scrape-1", agent.agent_id)
+            if lease:
+                with lease:
+                    do_scraping()
+    """
+
+    def __init__(self, host: str = "localhost", port: int = 7070) -> None:
+        self._channel = grpc.insecure_channel(f"{host}:{port}")
+        self._registry = stubs.RegistryServiceStub(self._channel)
+        self._lease = stubs.LeaseServiceStub(self._channel)
+        self._election = stubs.ElectionServiceStub(self._channel)
+        self._entitlements = stubs.EntitlementsServiceStub(self._channel)
+
+    def close(self) -> None:
+        self._channel.close()
+
+    def __enter__(self) -> "AgentKeeperClient":
+        return self
+
+    def __exit__(self, *_) -> None:
+        self.close()
+
+    # ── Registry ──────────────────────────────────────────────────────────────
+
+    def register(
+        self,
+        name: str,
+        description: str,
+        version: str,
+        tools: list[str] | None = None,
+        metadata: dict[str, str] | None = None,
+        ttl: int = 30,
+    ) -> AgentHandle:
+        """Register an agent and start the background heartbeat.
+
+        Returns an AgentHandle. Use as a context manager to ensure the agent
+        is deregistered when the block exits.
+        """
+        card = AgentCard(
+            name=name,
+            description=description,
+            version=version,
+            tools=tools or [],
+            metadata=metadata or {},
+        )
+        resp = self._registry.Register(
+            pb.RegisterRequest(card=card_to_pb(card), ttl_seconds=ttl)
+        )
+        return AgentHandle(
+            agent_id=resp.agent_id,
+            ttl=ttl,
+            registry_stub=self._registry,
+        )
+
+    def get_agent(self, agent_id: str) -> AgentInfo:
+        resp = self._registry.GetAgent(pb.GetAgentRequest(agent_id=agent_id))
+        return agent_info_from_pb(resp.agent)
+
+    def find(
+        self,
+        query: str = "",
+        tools: list[str] | None = None,
+        limit: int = 10,
+    ) -> list[AgentInfo]:
+        """Find ALIVE agents, ranked by semantic similarity to query.
+
+        tools is a hard filter — returned agents must have ALL listed tools.
+        """
+        resp = self._registry.Find(
+            pb.FindRequest(query=query, tools=tools or [], limit=limit)
+        )
+        return [agent_info_from_pb(a) for a in resp.agents]
+
+    # ── Lease ─────────────────────────────────────────────────────────────────
+
+    def acquire_lease(
+        self,
+        task_id: str,
+        agent_id: str,
+        ttl: int = 60,
+    ) -> Optional[LeaseHandle]:
+        """Try to acquire an exclusive lease for task_id.
+
+        Returns a LeaseHandle if acquired, None if another agent already holds
+        the lease. Use as a context manager for automatic release::
+
+            lease = client.acquire_lease("task:123", agent.agent_id)
+            if lease:
+                with lease:
+                    do_work()
+        """
+        resp = self._lease.AcquireLease(
+            pb.AcquireLeaseRequest(
+                task_id=task_id,
+                agent_id=agent_id,
+                ttl_seconds=ttl,
+            )
+        )
+        if not resp.acquired:
+            return None
+        return LeaseHandle(lease_from_pb(resp.lease), self._lease)
+
+    # ── Election ──────────────────────────────────────────────────────────────
+
+    def campaign(self, group: str, agent_id: str) -> ElectionState:
+        """Register agent_id as a candidate in the named election group.
+
+        Returns the current ElectionState immediately. Idempotent — calling
+        again while already a candidate is a no-op.
+        """
+        resp = self._election.Campaign(
+            pb.CampaignRequest(group=group, agent_id=agent_id)
+        )
+        return election_state_from_pb(resp.state)
+
+    def resign(self, group: str, agent_id: str) -> None:
+        """Remove agent_id from the candidate set, triggering re-election."""
+        self._election.Resign(pb.ResignRequest(group=group, agent_id=agent_id))
+
+    # ── Entitlements ──────────────────────────────────────────────────────────
+
+    def set_policy(
+        self,
+        id: str,
+        subject: str,
+        action: str,
+        resource: str,
+        effect: PolicyEffect,
+    ) -> Policy:
+        """Create or replace a policy by id."""
+        policy = Policy(
+            id=id, subject=subject, action=action,
+            resource=resource, effect=effect,
+        )
+        resp = self._entitlements.SetPolicy(
+            pb.SetPolicyRequest(policy=policy_to_pb(policy))
+        )
+        return policy_from_pb(resp.policy)
+
+    def delete_policy(self, id: str) -> None:
+        self._entitlements.DeletePolicy(pb.DeletePolicyRequest(id=id))
+
+    def list_policies(self, subject_prefix: str = "") -> list[Policy]:
+        resp = self._entitlements.ListPolicies(
+            pb.ListPoliciesRequest(subject_prefix=subject_prefix)
+        )
+        return [policy_from_pb(p) for p in resp.policies]
+
+    def check_policy(
+        self,
+        subject: str,
+        action: str,
+        resource: str,
+    ) -> CheckResult:
+        resp = self._entitlements.CheckPolicy(
+            pb.CheckPolicyRequest(subject=subject, action=action, resource=resource)
+        )
+        return check_result_from_pb(resp)

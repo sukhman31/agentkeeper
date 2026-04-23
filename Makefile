@@ -1,5 +1,5 @@
 PROTO_SRC  := proto/agentkeeper/v1/agentkeeper.proto
-PY_OUT     := sdk/python/agentkeeper/gen
+PY_OUT     := sdk/python/agentkeeper/v1
 
 .PHONY: proto proto-go proto-python install smoke clean
 
@@ -15,11 +15,11 @@ proto-go:
 proto-python:
 	cd sdk/python && uv run python -m grpc_tools.protoc \
 		-I ../../proto \
-		--python_out=agentkeeper/gen \
-		--grpc_python_out=agentkeeper/gen \
-		--pyi_out=agentkeeper/gen \
+		--python_out=. \
+		--grpc_python_out=. \
+		--pyi_out=. \
 		../../$(PROTO_SRC)
-	cd sdk/python && uv run python -c "open('agentkeeper/gen/__init__.py', 'a').close()"
+	cd sdk/python && uv run python -c "open('agentkeeper/v1/__init__.py', 'a').close()"
 
 # Create the sdk/python venv and install all dependencies including dev group.
 install:
@@ -33,6 +33,7 @@ build:
 # Requires: grpcurl on PATH. Builds the daemon first.
 smoke: build
 	bash scripts/smoke.sh
+	cd sdk/python && uv run pytest tests/test_sdk.py -v
 
 clean:
 	rm -rf daemon/gen $(PY_OUT)

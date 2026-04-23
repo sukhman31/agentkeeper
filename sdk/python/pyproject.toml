@@ -5,16 +5,29 @@ build-backend = "hatchling.build"
 [project]
 name = "agentkeeper"
 version = "0.1.0"
-description = "Python SDK for AgentKeeper — coordination infrastructure for AI agents"
+description = "Coordination infrastructure for AI agents — registry, leases, leader election, and entitlements over gRPC"
 requires-python = ">=3.10"
+license = { text = "MIT" }
+keywords = ["ai", "agents", "grpc", "coordination", "multi-agent", "llm", "orchestration"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Developers",
+    "License :: OSI Approved :: MIT License",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Topic :: Software Development :: Libraries :: Python Modules",
+    "Topic :: System :: Distributed Computing",
+]
 dependencies = [
     "grpcio>=1.63.0",
     "protobuf>=4.25.0",
-    "pydantic>=2.0.0",
 ]
 
-# [dependency-groups] is the uv-preferred format (PEP 735).
-# Install with: uv sync --group dev
+[project.urls]
+Repository = "https://github.com/agentkeeper/agentkeeper"
+
 [dependency-groups]
 dev = [
     "grpcio-tools>=1.63.0",
@@ -24,6 +37,7 @@ dev = [
 
 [tool.hatch.build.targets.wheel]
 packages = ["agentkeeper"]
+exclude = ["agentkeeper/v1/.gitkeep"]
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"

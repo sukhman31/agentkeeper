@@ -36,23 +36,31 @@ AgentKeeper solves these once, in a daemon, so your agents don't have to.
 
 ## Architecture
 
-```
-┌─────────────────────────────────────┐
-│            Your application          │
-│                                     │
-│  Orchestrator      Agent 1  Agent 2 │
-│      │               │        │     │
-└──────┼───────────────┼────────┼─────┘
-       │    Python SDK │        │
-       └───────────────┴────────┘
-                       │  gRPC :7070
-       ┌───────────────▼──────────────┐
-       │        AgentKeeper Daemon    │
-       │                             │
-       │  Registry  │  Task Queue    │
-       │  Leases    │  Elections     │
-       │  Entitle   │  Event Bus     │
-       └─────────────────────────────┘
+```mermaid
+flowchart TB
+    subgraph app["Your Application"]
+        O["Orchestrator"]
+        A1["Agent 1"]
+        A2["Agent 2"]
+    end
+
+    subgraph sdk["Python SDK  (pip install agentkeeper)"]
+        C["AgentKeeperClient"]
+    end
+
+    subgraph daemon["AgentKeeper Daemon  (Go binary · :7070 gRPC · :9090 HTTP)"]
+        direction LR
+        R["Registry"]
+        TQ["Task Queue"]
+        L["Leases"]
+        EL["Elections"]
+        EN["Entitlements"]
+        EB["Event Bus"]
+    end
+
+    O & A1 & A2 --> C
+    C -- gRPC --> daemon
+    daemon -- "http://localhost:9090" --> dash["Dashboard / Metrics"]
 ```
 
 The daemon is a single Go binary with no external dependencies. The Python SDK connects over gRPC and exposes a clean Python API — no proto files, no generated stubs, no boilerplate.

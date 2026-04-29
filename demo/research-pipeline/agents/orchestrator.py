@@ -2,27 +2,30 @@ import json
 import os
 import time
 
-import anthropic
+from groq import Groq
 
 from agentkeeper import AgentKeeperClient, TaskStatus
 
 _MAX_WAIT = 120
+_MODEL = "llama-3.3-70b-versatile"
 
 
-def _generate_queries(llm: anthropic.Anthropic, question: str) -> list[str]:
-    resp = llm.messages.create(
-        model="claude-3-5-haiku-20241022",
-        max_tokens=256,
-        messages=[{
-            "role": "user",
-            "content": (
-                f"Generate exactly 3 focused web search queries to research this question:\n\n"
-                f"{question}\n\n"
-                f"Return only a JSON array of 3 strings, nothing else."
-            ),
-        }],
+def _generate_queries(llm: Groq, question: str) -> list[str]:
+    resp = llm.chat.completions.create(
+        model=_MODEL,
+        messages=[
+            {
+                "role": "user",
+                "content": (
+                    f"Generate exactly 3 focused web search queries to research this question:\n\n"
+                    f"{question}\n\n"
+                    f"Return only a JSON array of 3 strings, nothing else."
+                ),
+            }
+        ],
+        temperature=0,
     )
-    return json.loads(resp.content[0].text)
+    return json.loads(resp.choices[0].message.content)
 
 
 def _wait(client: AgentKeeperClient, task_ids: list[str]) -> list:
@@ -45,7 +48,7 @@ def _wait(client: AgentKeeperClient, task_ids: list[str]) -> list:
 
 
 def run(client: AgentKeeperClient, question: str) -> str:
-    llm = anthropic.Anthropic(api_key=os.environ["ANTHROPIC_API_KEY"])
+    llm = Groq(api_key=os.environ["GROQ_API_KEY"])
 
     with client.register("orchestrator", "Research orchestrator", "1.0.0") as agent:
         client.campaign("research-pipeline", agent.agent_id)

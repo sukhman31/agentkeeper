@@ -6,6 +6,7 @@ import (
 	pb "github.com/agentkeeper/daemon/gen/agentkeeper/v1"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/proto"
 )
 
 // Handler is the gRPC service implementation for TaskService.
@@ -23,7 +24,7 @@ func (h *Handler) CreateTask(ctx context.Context, req *pb.CreateTaskRequest) (*p
 	if err != nil {
 		return nil, status.Errorf(codes.Internal, "create task: %v", err)
 	}
-	return &pb.CreateTaskResponse{Task: t}, nil
+	return &pb.CreateTaskResponse{Task: proto.Clone(t).(*pb.Task)}, nil
 }
 
 func (h *Handler) ClaimTask(ctx context.Context, req *pb.ClaimTaskRequest) (*pb.ClaimTaskResponse, error) {
@@ -37,7 +38,7 @@ func (h *Handler) ClaimTask(ctx context.Context, req *pb.ClaimTaskRequest) (*pb.
 		}
 		return nil, status.Errorf(codes.Internal, "claim task: %v", err)
 	}
-	return &pb.ClaimTaskResponse{Task: t}, nil
+	return &pb.ClaimTaskResponse{Task: proto.Clone(t).(*pb.Task)}, nil
 }
 
 func (h *Handler) CompleteTask(ctx context.Context, req *pb.CompleteTaskRequest) (*pb.CompleteTaskResponse, error) {
@@ -59,10 +60,14 @@ func (h *Handler) GetTask(ctx context.Context, req *pb.GetTaskRequest) (*pb.GetT
 	if err != nil {
 		return nil, status.Errorf(codes.NotFound, "%v", err)
 	}
-	return &pb.GetTaskResponse{Task: t}, nil
+	return &pb.GetTaskResponse{Task: proto.Clone(t).(*pb.Task)}, nil
 }
 
 func (h *Handler) ListTasks(ctx context.Context, req *pb.ListTasksRequest) (*pb.ListTasksResponse, error) {
 	tasks := h.mgr.List(req.Status)
-	return &pb.ListTasksResponse{Tasks: tasks}, nil
+	cloned := make([]*pb.Task, len(tasks))
+	for i, t := range tasks {
+		cloned[i] = proto.Clone(t).(*pb.Task)
+	}
+	return &pb.ListTasksResponse{Tasks: cloned}, nil
 }

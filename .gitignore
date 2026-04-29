@@ -31,6 +31,9 @@ htmlcov/
 # Default persistence directory created by --data-dir ./data
 data/
 
+# ── Secrets ───────────────────────────────────────────────────────────────────
+.env
+
 # ── OS ────────────────────────────────────────────────────────────────────────
 .DS_Store
 Thumbs.db

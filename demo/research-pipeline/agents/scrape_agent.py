@@ -28,7 +28,10 @@ def run(client: AgentKeeperClient, stop: threading.Event, instance: int = 0) -> 
         tools=["browser"],
     ) as agent:
         while not stop.is_set():
-            task = client.claim_task(agent.agent_id)
+            try:
+                task = client.claim_task(agent.agent_id)
+            except Exception:
+                break
             if stop.is_set():
                 break
 

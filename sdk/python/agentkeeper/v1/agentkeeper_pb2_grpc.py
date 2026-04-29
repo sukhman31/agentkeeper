@@ -1087,3 +1087,300 @@ class EntitlementsService(object):
             timeout,
             metadata,
             _registered_method=True)
+
+
+class TaskServiceStub(object):
+    """Missing associated documentation comment in .proto file."""
+
+    def __init__(self, channel):
+        """Constructor.
+
+        Args:
+            channel: A grpc.Channel.
+        """
+        self.CreateTask = channel.unary_unary(
+                '/agentkeeper.v1.TaskService/CreateTask',
+                request_serializer=agentkeeper_dot_v1_dot_agentkeeper__pb2.CreateTaskRequest.SerializeToString,
+                response_deserializer=agentkeeper_dot_v1_dot_agentkeeper__pb2.CreateTaskResponse.FromString,
+                _registered_method=True)
+        self.ClaimTask = channel.unary_unary(
+                '/agentkeeper.v1.TaskService/ClaimTask',
+                request_serializer=agentkeeper_dot_v1_dot_agentkeeper__pb2.ClaimTaskRequest.SerializeToString,
+                response_deserializer=agentkeeper_dot_v1_dot_agentkeeper__pb2.ClaimTaskResponse.FromString,
+                _registered_method=True)
+        self.CompleteTask = channel.unary_unary(
+                '/agentkeeper.v1.TaskService/CompleteTask',
+                request_serializer=agentkeeper_dot_v1_dot_agentkeeper__pb2.CompleteTaskRequest.SerializeToString,
+                response_deserializer=agentkeeper_dot_v1_dot_agentkeeper__pb2.CompleteTaskResponse.FromString,
+                _registered_method=True)
+        self.FailTask = channel.unary_unary(
+                '/agentkeeper.v1.TaskService/FailTask',
+                request_serializer=agentkeeper_dot_v1_dot_agentkeeper__pb2.FailTaskRequest.SerializeToString,
+                response_deserializer=agentkeeper_dot_v1_dot_agentkeeper__pb2.FailTaskResponse.FromString,
+                _registered_method=True)
+        self.GetTask = channel.unary_unary(
+                '/agentkeeper.v1.TaskService/GetTask',
+                request_serializer=agentkeeper_dot_v1_dot_agentkeeper__pb2.GetTaskRequest.SerializeToString,
+                response_deserializer=agentkeeper_dot_v1_dot_agentkeeper__pb2.GetTaskResponse.FromString,
+                _registered_method=True)
+        self.ListTasks = channel.unary_unary(
+                '/agentkeeper.v1.TaskService/ListTasks',
+                request_serializer=agentkeeper_dot_v1_dot_agentkeeper__pb2.ListTasksRequest.SerializeToString,
+                response_deserializer=agentkeeper_dot_v1_dot_agentkeeper__pb2.ListTasksResponse.FromString,
+                _registered_method=True)
+
+
+class TaskServiceServicer(object):
+    """Missing associated documentation comment in .proto file."""
+
+    def CreateTask(self, request, context):
+        """CreateTask enqueues a new task in PENDING state.
+        """
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
+    def ClaimTask(self, request, context):
+        """ClaimTask blocks until a PENDING task matching the agent's tools is
+        available, then atomically moves it to CLAIMED. The agent must call
+        CompleteTask or FailTask when done, or the lease will expire and the
+        task will be automatically requeued.
+        """
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
+    def CompleteTask(self, request, context):
+        """CompleteTask marks the task COMPLETED and stores the output payload.
+        """
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
+    def FailTask(self, request, context):
+        """FailTask records a failure. If retry_count < max_retries the task is
+        requeued to PENDING; otherwise it moves to DEAD.
+        """
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
+    def GetTask(self, request, context):
+        """GetTask returns the full Task record by id. Works for any status.
+        """
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
+    def ListTasks(self, request, context):
+        """ListTasks returns all tasks, optionally filtered by status.
+        """
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
+
+def add_TaskServiceServicer_to_server(servicer, server):
+    rpc_method_handlers = {
+            'CreateTask': grpc.unary_unary_rpc_method_handler(
+                    servicer.CreateTask,
+                    request_deserializer=agentkeeper_dot_v1_dot_agentkeeper__pb2.CreateTaskRequest.FromString,
+                    response_serializer=agentkeeper_dot_v1_dot_agentkeeper__pb2.CreateTaskResponse.SerializeToString,
+            ),
+            'ClaimTask': grpc.unary_unary_rpc_method_handler(
+                    servicer.ClaimTask,
+                    request_deserializer=agentkeeper_dot_v1_dot_agentkeeper__pb2.ClaimTaskRequest.FromString,
+                    response_serializer=agentkeeper_dot_v1_dot_agentkeeper__pb2.ClaimTaskResponse.SerializeToString,
+            ),
+            'CompleteTask': grpc.unary_unary_rpc_method_handler(
+                    servicer.CompleteTask,
+                    request_deserializer=agentkeeper_dot_v1_dot_agentkeeper__pb2.CompleteTaskRequest.FromString,
+                    response_serializer=agentkeeper_dot_v1_dot_agentkeeper__pb2.CompleteTaskResponse.SerializeToString,
+            ),
+            'FailTask': grpc.unary_unary_rpc_method_handler(
+                    servicer.FailTask,
+                    request_deserializer=agentkeeper_dot_v1_dot_agentkeeper__pb2.FailTaskRequest.FromString,
+                    response_serializer=agentkeeper_dot_v1_dot_agentkeeper__pb2.FailTaskResponse.SerializeToString,
+            ),
+            'GetTask': grpc.unary_unary_rpc_method_handler(
+                    servicer.GetTask,
+                    request_deserializer=agentkeeper_dot_v1_dot_agentkeeper__pb2.GetTaskRequest.FromString,
+                    response_serializer=agentkeeper_dot_v1_dot_agentkeeper__pb2.GetTaskResponse.SerializeToString,
+            ),
+            'ListTasks': grpc.unary_unary_rpc_method_handler(
+                    servicer.ListTasks,
+                    request_deserializer=agentkeeper_dot_v1_dot_agentkeeper__pb2.ListTasksRequest.FromString,
+                    response_serializer=agentkeeper_dot_v1_dot_agentkeeper__pb2.ListTasksResponse.SerializeToString,
+            ),
+    }
+    generic_handler = grpc.method_handlers_generic_handler(
+            'agentkeeper.v1.TaskService', rpc_method_handlers)
+    server.add_generic_rpc_handlers((generic_handler,))
+    server.add_registered_method_handlers('agentkeeper.v1.TaskService', rpc_method_handlers)
+
+
+ # This class is part of an EXPERIMENTAL API.
+class TaskService(object):
+    """Missing associated documentation comment in .proto file."""
+
+    @staticmethod
+    def CreateTask(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_unary(
+            request,
+            target,
+            '/agentkeeper.v1.TaskService/CreateTask',
+            agentkeeper_dot_v1_dot_agentkeeper__pb2.CreateTaskRequest.SerializeToString,
+            agentkeeper_dot_v1_dot_agentkeeper__pb2.CreateTaskResponse.FromString,
+            options,
+            channel_credentials,
+            insecure,
+            call_credentials,
+            compression,
+            wait_for_ready,
+            timeout,
+            metadata,
+            _registered_method=True)
+
+    @staticmethod
+    def ClaimTask(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_unary(
+            request,
+            target,
+            '/agentkeeper.v1.TaskService/ClaimTask',
+            agentkeeper_dot_v1_dot_agentkeeper__pb2.ClaimTaskRequest.SerializeToString,
+            agentkeeper_dot_v1_dot_agentkeeper__pb2.ClaimTaskResponse.FromString,
+            options,
+            channel_credentials,
+            insecure,
+            call_credentials,
+            compression,
+            wait_for_ready,
+            timeout,
+            metadata,
+            _registered_method=True)
+
+    @staticmethod
+    def CompleteTask(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_unary(
+            request,
+            target,
+            '/agentkeeper.v1.TaskService/CompleteTask',
+            agentkeeper_dot_v1_dot_agentkeeper__pb2.CompleteTaskRequest.SerializeToString,
+            agentkeeper_dot_v1_dot_agentkeeper__pb2.CompleteTaskResponse.FromString,
+            options,
+            channel_credentials,
+            insecure,
+            call_credentials,
+            compression,
+            wait_for_ready,
+            timeout,
+            metadata,
+            _registered_method=True)
+
+    @staticmethod
+    def FailTask(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_unary(
+            request,
+            target,
+            '/agentkeeper.v1.TaskService/FailTask',
+            agentkeeper_dot_v1_dot_agentkeeper__pb2.FailTaskRequest.SerializeToString,
+            agentkeeper_dot_v1_dot_agentkeeper__pb2.FailTaskResponse.FromString,
+            options,
+            channel_credentials,
+            insecure,
+            call_credentials,
+            compression,
+            wait_for_ready,
+            timeout,
+            metadata,
+            _registered_method=True)
+
+    @staticmethod
+    def GetTask(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_unary(
+            request,
+            target,
+            '/agentkeeper.v1.TaskService/GetTask',
+            agentkeeper_dot_v1_dot_agentkeeper__pb2.GetTaskRequest.SerializeToString,
+            agentkeeper_dot_v1_dot_agentkeeper__pb2.GetTaskResponse.FromString,
+            options,
+            channel_credentials,
+            insecure,
+            call_credentials,
+            compression,
+            wait_for_ready,
+            timeout,
+            metadata,
+            _registered_method=True)
+
+    @staticmethod
+    def ListTasks(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_unary(
+            request,
+            target,
+            '/agentkeeper.v1.TaskService/ListTasks',
+            agentkeeper_dot_v1_dot_agentkeeper__pb2.ListTasksRequest.SerializeToString,
+            agentkeeper_dot_v1_dot_agentkeeper__pb2.ListTasksResponse.FromString,
+            options,
+            channel_credentials,
+            insecure,
+            call_credentials,
+            compression,
+            wait_for_ready,
+            timeout,
+            metadata,
+            _registered_method=True)

@@ -19,6 +19,7 @@ import (
 	"github.com/agentkeeper/daemon/internal/registry"
 	"github.com/agentkeeper/daemon/internal/server"
 	"github.com/agentkeeper/daemon/internal/store"
+	"github.com/agentkeeper/daemon/internal/task"
 )
 
 func main() {
@@ -40,6 +41,15 @@ func main() {
 	lm  := lease.New(ctx, st, bus)
 	el  := election.New(ctx, bus)
 	ent := entitle.New()
+	tm  := task.New(ctx, lm, bus, func(agentID string) []string {
+		agents := reg.LiveAgents(ctx)
+		for _, a := range agents {
+			if a.ID == agentID {
+				return a.Tools
+			}
+		}
+		return nil
+	})
 
 	if *dataDir != "" {
 		if err := os.MkdirAll(*dataDir, 0o755); err != nil {
@@ -77,17 +87,26 @@ func main() {
 				}
 				return rows
 			},
+			func() []observe.TaskRow {
+				summaries := tm.LiveTasks()
+				rows := make([]observe.TaskRow, len(summaries))
+				for i, s := range summaries {
+					rows[i] = observe.TaskRow{ID: s.ID, Type: s.Type, Status: s.Status, Agent: s.Agent}
+				}
+				return rows
+			},
 		)
 		if err != nil {
 			log.Printf("metrics server: %v", err)
 		}
 	}()
 
-	srv := server.New(st, bus, server.Handlers{
+	srv := server.New(server.Handlers{
 		Registry:     registry.NewHandler(reg, bus),
 		Lease:        lease.NewHandler(lm),
 		Election:     election.NewHandler(el, bus),
 		Entitlements: entitle.NewHandler(ent),
+		Task:         task.NewHandler(tm),
 	})
 
 	if err := srv.Serve(ctx, *addr); err != nil {

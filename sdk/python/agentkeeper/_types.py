@@ -15,6 +15,14 @@ class PolicyEffect(str, Enum):
     DENY = "DENY"
 
 
+class TaskStatus(str, Enum):
+    PENDING = "PENDING"
+    CLAIMED = "CLAIMED"
+    COMPLETED = "COMPLETED"
+    FAILED = "FAILED"
+    DEAD = "DEAD"
+
+
 @dataclass
 class AgentCard:
     name: str
@@ -63,6 +71,23 @@ class Policy:
 class CheckResult:
     allowed: bool
     reason: str
+
+
+@dataclass
+class Task:
+    id: str
+    type: str
+    status: TaskStatus
+    input: bytes = field(default_factory=bytes)
+    output: bytes = field(default_factory=bytes)
+    required_tools: list[str] = field(default_factory=list)
+    max_retries: int = 0
+    retry_count: int = 0
+    claimed_by_agent_id: str = ""
+    failure_reason: str = ""
+    created_at: Optional[datetime] = None
+    claimed_at: Optional[datetime] = None
+    completed_at: Optional[datetime] = None
 
 
 @dataclass

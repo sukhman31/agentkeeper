@@ -28,7 +28,32 @@ type LeaseRow struct {
 	ExpiresIn string
 }
 
-var dashboardTmpl = template.Must(template.New("dashboard").Parse(`<!DOCTYPE html>
+// TaskRow is passed to the dashboard template for each task.
+type TaskRow struct {
+	ID     string
+	Type   string
+	Status string
+	Agent  string
+}
+
+var dashboardTmpl = template.Must(template.New("dashboard").Funcs(template.FuncMap{
+	"taskBadge": func(status string) string {
+		switch status {
+		case "PENDING":
+			return "pending"
+		case "CLAIMED":
+			return "claimed"
+		case "COMPLETED":
+			return "completed"
+		case "FAILED":
+			return "failed"
+		case "DEAD":
+			return "dead"
+		default:
+			return ""
+		}
+	},
+}).Parse(`<!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="utf-8">
@@ -52,6 +77,11 @@ var dashboardTmpl = template.Must(template.New("dashboard").Parse(`<!DOCTYPE htm
     .badge { display: inline-block; padding: 0.15rem 0.5rem; border-radius: 999px; font-size: 0.7rem; font-weight: 600; }
     .alive { background: #14432a; color: #4ade80; }
     .unreachable { background: #3b2000; color: #fb923c; }
+    .pending { background: #1e2d4a; color: #60a5fa; }
+    .claimed { background: #2d1e4a; color: #c084fc; }
+    .completed { background: #14432a; color: #4ade80; }
+    .failed { background: #3b2000; color: #fb923c; }
+    .dead { background: #2a1a1a; color: #f87171; }
     .empty { color: #334155; font-style: italic; padding: 0.75rem; }
     .links { display: flex; gap: 1rem; margin-top: 2rem; }
     .links a { font-size: 0.85rem; color: #38bdf8; text-decoration: none; background: #1e2330; border: 1px solid #2d3548; border-radius: 6px; padding: 0.4rem 0.9rem; }
@@ -100,6 +130,25 @@ var dashboardTmpl = template.Must(template.New("dashboard").Parse(`<!DOCTYPE htm
       {{- end}}
     {{- else}}
       <tr><td colspan="3" class="empty">No active leases</td></tr>
+    {{- end}}
+    </tbody>
+  </table>
+
+  <h2>Tasks</h2>
+  <table>
+    <thead><tr><th>Type</th><th>ID</th><th>Status</th><th>Agent</th></tr></thead>
+    <tbody>
+    {{- if .Tasks}}
+      {{- range .Tasks}}
+      <tr>
+        <td>{{.Type}}</td>
+        <td class="id">{{.ID}}</td>
+        <td><span class="badge {{taskBadge .Status}}">{{.Status}}</span></td>
+        <td class="id">{{if .Agent}}{{.Agent}}{{else}}—{{end}}</td>
+      </tr>
+      {{- end}}
+    {{- else}}
+      <tr><td colspan="4" class="empty">No tasks</td></tr>
     {{- end}}
     </tbody>
   </table>
@@ -156,6 +205,7 @@ func Serve(
 	leasesActive func() int,
 	listAgents func() []AgentRow,
 	listLeases func() []LeaseRow,
+	listTasks func() []TaskRow,
 ) error {
 	reg := prometheus.NewRegistry()
 	reg.MustRegister(RPCCounter)
@@ -187,10 +237,12 @@ func Serve(
 			Port   string
 			Agents []AgentRow
 			Leases []LeaseRow
+			Tasks  []TaskRow
 		}{
 			Port:   port,
 			Agents: listAgents(),
 			Leases: listLeases(),
+			Tasks:  listTasks(),
 		}
 		var buf bytes.Buffer
 		if err := dashboardTmpl.Execute(&buf, data); err != nil {

@@ -522,6 +522,106 @@ assert_contains "dashboard: contains leases active" "Leases active" "$out"
 
 echo ""
 
+# ── Phase 12: Task Service ────────────────────────────────────────────────────
+
+echo "Phase 12 — Task Service"
+
+# Register an agent with sql_runner so it can claim tool-gated tasks
+TASK_AGENT=$(grpc -d '{
+  "card": {"name": "task-agent", "description": "Task runner", "version": "1.0.0", "tools": ["sql_runner"]},
+  "ttl_seconds": 60
+}' agentkeeper.v1.RegistryService/Register | grep -o '"agentId": *"[^"]*"' | grep -o '"[^"]*"$' | tr -d '"')
+
+# ── Create + Claim + Complete ─────────────────────────────────────────────────
+
+out=$(grpc -d '{"type": "report", "input": "cnVuIGl0"}' agentkeeper.v1.TaskService/CreateTask)
+print_response "CreateTask (no required tools)" "$out"
+assert_contains "CreateTask: returns task id" '"id"' "$out"
+assert_contains "CreateTask: status PENDING"   "TASK_STATUS_PENDING" "$out"
+TASK_ID=$(echo "$out" | grep -o '"id": *"[^"]*"' | grep -o '"[^"]*"$' | tr -d '"')
+
+out=$(grpc -d "{\"task_id\": \"$TASK_ID\"}" agentkeeper.v1.TaskService/GetTask)
+print_response "GetTask (before claim)" "$out"
+assert_contains "GetTask: PENDING status" "TASK_STATUS_PENDING" "$out"
+
+out=$(grpc -d "{\"agent_id\": \"$TASK_AGENT\"}" agentkeeper.v1.TaskService/ClaimTask)
+print_response "ClaimTask" "$out"
+assert_contains "ClaimTask: returns task"    '"id"'               "$out"
+assert_contains "ClaimTask: status CLAIMED"  "TASK_STATUS_CLAIMED" "$out"
+assert_contains "ClaimTask: agent recorded"  "$TASK_AGENT"        "$out"
+CLAIMED_ID=$(echo "$out" | grep -o '"id": *"[^"]*"' | grep -o '"[^"]*"$' | tr -d '"')
+
+out=$(grpc -d "{\"task_id\": \"$CLAIMED_ID\", \"agent_id\": \"$TASK_AGENT\", \"output\": \"ZG9uZQ==\"}" \
+  agentkeeper.v1.TaskService/CompleteTask)
+print_response "CompleteTask" "$out"
+assert_not_contains "CompleteTask: no error" "Code:" "$out"
+
+out=$(grpc -d "{\"task_id\": \"$CLAIMED_ID\"}" agentkeeper.v1.TaskService/GetTask)
+print_response "GetTask (after complete)" "$out"
+assert_contains "GetTask: COMPLETED status" "TASK_STATUS_COMPLETED" "$out"
+
+# ── Retry flow: fail → requeue → fail again → DEAD ───────────────────────────
+# Only one PENDING task at a time so ClaimTask is deterministic.
+
+out=$(grpc -d '{"type": "flaky-job", "max_retries": 1}' agentkeeper.v1.TaskService/CreateTask)
+print_response "CreateTask (flaky job, max_retries=1)" "$out"
+FLAKY_ID=$(echo "$out" | grep -o '"id": *"[^"]*"' | grep -o '"[^"]*"$' | tr -d '"')
+
+out=$(grpc -d "{\"agent_id\": \"$TASK_AGENT\"}" agentkeeper.v1.TaskService/ClaimTask)
+print_response "ClaimTask (flaky job)" "$out"
+assert_contains "ClaimTask: flaky job claimed" "TASK_STATUS_CLAIMED" "$out"
+CLAIMED_FLAKY=$(echo "$out" | grep -o '"id": *"[^"]*"' | grep -o '"[^"]*"$' | tr -d '"')
+
+out=$(grpc -d "{\"task_id\": \"$CLAIMED_FLAKY\", \"agent_id\": \"$TASK_AGENT\", \"reason\": \"timeout\"}" \
+  agentkeeper.v1.TaskService/FailTask)
+print_response "FailTask (attempt 1 of 2)" "$out"
+assert_not_contains "FailTask: no error on attempt 1" "Code:" "$out"
+
+out=$(grpc -d "{\"task_id\": \"$FLAKY_ID\"}" agentkeeper.v1.TaskService/GetTask)
+print_response "GetTask (after fail — should be PENDING)" "$out"
+assert_contains "GetTask: requeued to PENDING" "TASK_STATUS_PENDING" "$out"
+
+out=$(grpc -d "{\"agent_id\": \"$TASK_AGENT\"}" agentkeeper.v1.TaskService/ClaimTask)
+print_response "ClaimTask (flaky job retry)" "$out"
+CLAIMED_FLAKY2=$(echo "$out" | grep -o '"id": *"[^"]*"' | grep -o '"[^"]*"$' | tr -d '"')
+
+out=$(grpc -d "{\"task_id\": \"$CLAIMED_FLAKY2\", \"agent_id\": \"$TASK_AGENT\", \"reason\": \"timeout again\"}" \
+  agentkeeper.v1.TaskService/FailTask)
+print_response "FailTask (attempt 2 — max retries exhausted)" "$out"
+assert_not_contains "FailTask: no error on attempt 2" "Code:" "$out"
+
+out=$(grpc -d "{\"task_id\": \"$FLAKY_ID\"}" agentkeeper.v1.TaskService/GetTask)
+print_response "GetTask (after second fail — should be DEAD)" "$out"
+assert_contains "GetTask: DEAD after max retries" "TASK_STATUS_DEAD" "$out"
+
+# ── Tool-gated task (created last so it stays PENDING) ───────────────────────
+
+out=$(grpc -d '{"type": "sql-job", "input": "U0VMRUNUIDEr", "required_tools": ["sql_runner"]}' \
+  agentkeeper.v1.TaskService/CreateTask)
+print_response "CreateTask (requires sql_runner)" "$out"
+TOOL_TASK_ID=$(echo "$out" | grep -o '"id": *"[^"]*"' | grep -o '"[^"]*"$' | tr -d '"')
+assert_contains "CreateTask: tool-gated task created" '"id"' "$out"
+
+# ── ListTasks ─────────────────────────────────────────────────────────────────
+
+out=$(grpc -d '{}' agentkeeper.v1.TaskService/ListTasks)
+print_response "ListTasks (all)" "$out"
+assert_contains "ListTasks: completed task present" "TASK_STATUS_COMPLETED" "$out"
+assert_contains "ListTasks: dead task present"      "TASK_STATUS_DEAD"      "$out"
+assert_contains "ListTasks: pending task present"   "TASK_STATUS_PENDING"   "$out"
+
+out=$(grpc -d '{"status": "TASK_STATUS_PENDING"}' agentkeeper.v1.TaskService/ListTasks)
+print_response "ListTasks (PENDING filter)" "$out"
+assert_contains     "ListTasks: sql-job is pending"         "$TOOL_TASK_ID" "$out"
+assert_not_contains "ListTasks: completed task excluded"    "TASK_STATUS_COMPLETED" "$out"
+
+# ── Dashboard ─────────────────────────────────────────────────────────────────
+
+out=$(curl -s http://localhost:9090/)
+assert_contains "dashboard: tasks table present" "Tasks" "$out"
+
+echo ""
+
 # ── Summary ───────────────────────────────────────────────────────────────────
 
 echo "Results: $PASS passed, $FAIL failed"

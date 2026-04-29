@@ -8,6 +8,8 @@ from agentkeeper._types import (
     Lease,
     Policy,
     PolicyEffect,
+    Task,
+    TaskStatus,
     WatchEvent,
 )
 
@@ -24,5 +26,7 @@ __all__ = [
     "Policy",
     "PolicyEffect",
     "CheckResult",
+    "Task",
+    "TaskStatus",
     "WatchEvent",
 ]

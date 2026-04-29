@@ -16,6 +16,7 @@ from agentkeeper._convert import (
     lease_from_pb,
     policy_from_pb,
     policy_to_pb,
+    task_from_pb,
     watch_event_from_pb,
 )
 from agentkeeper._types import (
@@ -26,6 +27,8 @@ from agentkeeper._types import (
     Lease,
     Policy,
     PolicyEffect,
+    Task,
+    TaskStatus,
     WatchEvent,
 )
 
@@ -175,6 +178,7 @@ class AgentKeeperClient:
         self._lease = stubs.LeaseServiceStub(self._channel)
         self._election = stubs.ElectionServiceStub(self._channel)
         self._entitlements = stubs.EntitlementsServiceStub(self._channel)
+        self._task = stubs.TaskServiceStub(self._channel)
         self._daemon: Optional[EmbeddedDaemon] = None
 
     @classmethod
@@ -356,6 +360,64 @@ class AgentKeeperClient:
             pb.CheckPolicyRequest(subject=subject, action=action, resource=resource)
         )
         return check_result_from_pb(resp)
+
+    # ── Task Service ──────────────────────────────────────────────────────────
+
+    def create_task(
+        self,
+        type: str,
+        input: bytes = b"",
+        required_tools: list[str] | None = None,
+        max_retries: int = 0,
+        ttl: int = 60,
+    ) -> Task:
+        """Enqueue a new task in PENDING state."""
+        resp = self._task.CreateTask(
+            pb.CreateTaskRequest(
+                type=type,
+                input=input,
+                required_tools=required_tools or [],
+                max_retries=max_retries,
+                ttl_seconds=ttl,
+            )
+        )
+        return task_from_pb(resp.task)
+
+    def claim_task(self, agent_id: str) -> Task:
+        """Block until a PENDING task matching the agent's tools is available.
+
+        Returns the claimed Task. The caller must then call complete_task or
+        fail_task when done — failure to do so will let the lease expire and
+        the task will be automatically requeued.
+        """
+        resp = self._task.ClaimTask(pb.ClaimTaskRequest(agent_id=agent_id))
+        return task_from_pb(resp.task)
+
+    def complete_task(self, task_id: str, agent_id: str, output: bytes = b"") -> None:
+        """Mark a claimed task as COMPLETED and store the output payload."""
+        self._task.CompleteTask(
+            pb.CompleteTaskRequest(task_id=task_id, agent_id=agent_id, output=output)
+        )
+
+    def fail_task(self, task_id: str, agent_id: str, reason: str = "") -> None:
+        """Record a task failure. Requeues to PENDING if retries remain, else DEAD."""
+        self._task.FailTask(
+            pb.FailTaskRequest(task_id=task_id, agent_id=agent_id, reason=reason)
+        )
+
+    def get_task(self, task_id: str) -> Task:
+        """Return the full Task record. Works for any status."""
+        resp = self._task.GetTask(pb.GetTaskRequest(task_id=task_id))
+        return task_from_pb(resp.task)
+
+    def list_tasks(self, status: Optional[TaskStatus] = None) -> list[Task]:
+        """Return all tasks, optionally filtered by status."""
+        pb_status = pb.TASK_STATUS_UNSPECIFIED
+        if status is not None:
+            from agentkeeper._convert import _TASK_STATUS_TO_PB
+            pb_status = _TASK_STATUS_TO_PB.get(status, pb.TASK_STATUS_UNSPECIFIED)
+        resp = self._task.ListTasks(pb.ListTasksRequest(status=pb_status))
+        return [task_from_pb(t) for t in resp.tasks]
 
     # ── Event Bus ─────────────────────────────────────────────────────────────
 

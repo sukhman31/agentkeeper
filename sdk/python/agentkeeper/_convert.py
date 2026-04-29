@@ -11,8 +11,20 @@ from agentkeeper._types import (
     Lease,
     Policy,
     PolicyEffect,
+    Task,
+    TaskStatus,
     WatchEvent,
 )
+
+_TASK_STATUS_MAP = {
+    pb.TASK_STATUS_PENDING:   TaskStatus.PENDING,
+    pb.TASK_STATUS_CLAIMED:   TaskStatus.CLAIMED,
+    pb.TASK_STATUS_COMPLETED: TaskStatus.COMPLETED,
+    pb.TASK_STATUS_FAILED:    TaskStatus.FAILED,
+    pb.TASK_STATUS_DEAD:      TaskStatus.DEAD,
+}
+
+_TASK_STATUS_TO_PB = {v: k for k, v in _TASK_STATUS_MAP.items()}
 
 _STATUS_MAP = {
     pb.AGENT_STATUS_ALIVE: AgentStatus.ALIVE,
@@ -101,6 +113,24 @@ def policy_from_pb(proto: pb.Policy) -> Policy:
         action=proto.action,
         resource=proto.resource,
         effect=_EFFECT_FROM_PB.get(proto.effect, PolicyEffect.DENY),
+    )
+
+
+def task_from_pb(proto: pb.Task) -> Task:
+    return Task(
+        id=proto.id,
+        type=proto.type,
+        status=_TASK_STATUS_MAP.get(proto.status, TaskStatus.PENDING),
+        input=bytes(proto.input),
+        output=bytes(proto.output),
+        required_tools=list(proto.required_tools),
+        max_retries=proto.max_retries,
+        retry_count=proto.retry_count,
+        claimed_by_agent_id=proto.claimed_by_agent_id,
+        failure_reason=proto.failure_reason,
+        created_at=_ts_opt(proto.created_at),
+        claimed_at=_ts_opt(proto.claimed_at),
+        completed_at=_ts_opt(proto.completed_at),
     )
 
 

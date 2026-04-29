@@ -25,6 +25,16 @@ enum AgentStatus {
   AGENT_STATUS_DEAD = 3;
 }
 
+// TaskStatus is the lifecycle state of a task in the Task Service queue.
+enum TaskStatus {
+  TASK_STATUS_UNSPECIFIED = 0;
+  TASK_STATUS_PENDING = 1;    // waiting to be claimed
+  TASK_STATUS_CLAIMED = 2;    // held by an agent
+  TASK_STATUS_COMPLETED = 3;  // finished successfully
+  TASK_STATUS_FAILED = 4;     // last attempt failed; will be requeued if retries remain
+  TASK_STATUS_DEAD = 5;       // max retries exhausted; will not be requeued
+}
+
 // PolicyEffect controls whether a matching policy grants or denies the action.
 enum PolicyEffect {
   POLICY_EFFECT_UNSPECIFIED = 0;
@@ -401,4 +411,114 @@ message CheckPolicyRequest {
 message CheckPolicyResponse {
   bool allowed = 1;
   string reason = 2; // human-readable explanation of which rule matched (for debugging)
+}
+
+// =============================================================================
+// TaskService
+//
+// A first-class task queue built on top of the Lease Manager and Registry.
+// Removes the need for implementers to manage task storage, queuing, and
+// requeue logic.
+//
+// Flow:
+//   1. Orchestrator calls CreateTask with a payload → gets back a task_id.
+//   2. Agent calls ClaimTask (blocking) → daemon finds a matching PENDING task
+//      whose required_tools ⊆ agent's registered tools and hands it over.
+//   3. Agent calls CompleteTask or FailTask when done.
+//   4. Failed tasks are automatically requeued up to max_retries.
+//   5. If the agent holding a task dies or its lease expires, the daemon
+//      automatically requeues the task to PENDING.
+// =============================================================================
+
+// Task is the runtime record for one unit of work.
+message Task {
+  string id = 1;
+  string type = 2;                      // caller-defined task category
+  bytes input = 3;                      // opaque payload set by CreateTask
+  bytes output = 4;                     // opaque payload set by CompleteTask
+  TaskStatus status = 5;
+  repeated string required_tools = 6;   // tools an agent must have to claim this task
+  uint32 max_retries = 7;
+  uint32 retry_count = 8;
+  string claimed_by_agent_id = 9;
+  string failure_reason = 10;
+  google.protobuf.Timestamp created_at = 11;
+  google.protobuf.Timestamp claimed_at = 12;
+  google.protobuf.Timestamp completed_at = 13;
+}
+
+service TaskService {
+  // CreateTask enqueues a new task in PENDING state.
+  rpc CreateTask(CreateTaskRequest) returns (CreateTaskResponse);
+
+  // ClaimTask blocks until a PENDING task matching the agent's tools is
+  // available, then atomically moves it to CLAIMED. The agent must call
+  // CompleteTask or FailTask when done, or the lease will expire and the
+  // task will be automatically requeued.
+  rpc ClaimTask(ClaimTaskRequest) returns (ClaimTaskResponse);
+
+  // CompleteTask marks the task COMPLETED and stores the output payload.
+  rpc CompleteTask(CompleteTaskRequest) returns (CompleteTaskResponse);
+
+  // FailTask records a failure. If retry_count < max_retries the task is
+  // requeued to PENDING; otherwise it moves to DEAD.
+  rpc FailTask(FailTaskRequest) returns (FailTaskResponse);
+
+  // GetTask returns the full Task record by id. Works for any status.
+  rpc GetTask(GetTaskRequest) returns (GetTaskResponse);
+
+  // ListTasks returns all tasks, optionally filtered by status.
+  rpc ListTasks(ListTasksRequest) returns (ListTasksResponse);
+}
+
+message CreateTaskRequest {
+  string type = 1;
+  bytes input = 2;
+  repeated string required_tools = 3;
+  uint32 max_retries = 4; // default 0 (no retries)
+  uint32 ttl_seconds = 5; // lease TTL while claimed; default 60
+}
+
+message CreateTaskResponse {
+  Task task = 1;
+}
+
+message ClaimTaskRequest {
+  string agent_id = 1;
+}
+
+message ClaimTaskResponse {
+  Task task = 1;
+}
+
+message CompleteTaskRequest {
+  string task_id = 1;
+  string agent_id = 2;
+  bytes output = 3;
+}
+
+message CompleteTaskResponse {}
+
+message FailTaskRequest {
+  string task_id = 1;
+  string agent_id = 2;
+  string reason = 3;
+}
+
+message FailTaskResponse {}
+
+message GetTaskRequest {
+  string task_id = 1;
+}
+
+message GetTaskResponse {
+  Task task = 1;
+}
+
+message ListTasksRequest {
+  TaskStatus status = 1; // UNSPECIFIED returns all tasks
+}
+
+message ListTasksResponse {
+  repeated Task tasks = 1;
 }

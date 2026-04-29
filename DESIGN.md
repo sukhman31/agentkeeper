@@ -239,4 +239,4 @@ A first-class task queue built on top of the existing primitives. Removes the ne
 | 9 | Python SDK | Complete |
 | 10 | Deployment modes | Complete |
 | 11 | Observability: /healthz + /metrics (Prometheus) | Complete |
-| 12 | Task Service | Pending |
+| 12 | Task Service | Complete |

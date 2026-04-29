@@ -109,11 +109,12 @@ func (r *Registry) AliveCount() int {
 	return len(r.agentIDs)
 }
 
-// AgentSummary is a lightweight snapshot used by the dashboard.
+// AgentSummary is a lightweight snapshot used by the dashboard and task manager.
 type AgentSummary struct {
 	ID     string
 	Name   string
 	Status string
+	Tools  []string
 }
 
 // LiveAgents returns a snapshot of all currently tracked agents.
@@ -135,7 +136,7 @@ func (r *Registry) LiveAgents(ctx context.Context) []AgentSummary {
 		if info.Status == pb.AgentStatus_AGENT_STATUS_UNREACHABLE {
 			status = "UNREACHABLE"
 		}
-		out = append(out, AgentSummary{ID: id, Name: info.Card.GetName(), Status: status})
+		out = append(out, AgentSummary{ID: id, Name: info.Card.GetName(), Status: status, Tools: info.Card.GetTools()})
 	}
 	return out
 }

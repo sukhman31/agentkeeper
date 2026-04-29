@@ -1,6 +1,6 @@
 # ── Generated proto stubs ─────────────────────────────────────────────────────
 # Regenerate with: make proto
-daemon/gen/
+# Go stubs (daemon/gen/) are committed so the repo builds without proto toolchain.
 sdk/python/agentkeeper/gen/
 
 # ── Go ────────────────────────────────────────────────────────────────────────
@@ -40,3 +40,4 @@ Thumbs.db
 .vscode/
 *.swp
 *.swo
+.claude

@@ -249,3 +249,42 @@ buf breaking --against '.git#branch=main'
 ```
 
 Compares the current proto against the `main` branch. Run this before merging any proto changes.
+
+---
+
+## Running the demo (research pipeline)
+
+The `demo/research-pipeline/` directory contains a multi-agent web research pipeline built on AgentKeeper.
+
+### Prerequisites
+
+- A **Groq** API key (free, no credit card): https://console.groq.com
+- A **Tavily** API key (free tier, 1,000 searches/month): https://app.tavily.com
+- The compiled daemon binary (`daemon/agentkeeper.exe` on Windows, `daemon/agentkeeper` on Linux/macOS)
+
+### Setup
+
+```
+cd demo/research-pipeline
+cp .env.example .env
+# fill in your GROQ_API_KEY, TAVILY_API_KEY, and AGENTKEEPER_BIN in .env
+uv sync
+```
+
+### Run
+
+```
+uv run main.py "Compare the business models of Stripe and Adyen"
+```
+
+Replace the question with anything you like. While the pipeline is running, open **http://localhost:9090** to watch agents claim and complete tasks in real time.
+
+### How it works
+
+The pipeline spins up 7 worker threads and an orchestrator, all sharing one embedded AgentKeeper daemon:
+
+1. **Orchestrator** generates 3 search queries via Groq (`llama-3.3-70b-versatile`)
+2. **3 search agents** claim those tasks in parallel and call Tavily
+3. **Orchestrator** collects URLs and creates scrape tasks
+4. **3 scrape agents** fetch and extract text from each page in parallel
+5. **Synthesizer** receives all sources and writes a cited markdown answer via Groq
